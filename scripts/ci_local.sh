@@ -26,6 +26,11 @@ MTL_SHADER_VALIDATION=1 \
 echo "==> examples (metal)"
 cargo run --release --features metal --example readme
 
+# Local only: needs the `devcouncil` binary, which CI runners do not have, so this
+# step has no counterpart in .github/workflows/ci.yml. It fails loudly if the binary is missing.
+echo "==> specs (check-specs)"
+devcouncil spec validate --all --strict
+
 echo "==> release-ready gate (requires clean tree + version triad)"
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "note: skipping check_release_ready.sh while tree is dirty"

@@ -1,0 +1,89 @@
+# sparsl public Rust API contract (crate `sparsl` 0.3.0).
+# This is not an OpenAPI document: sparsl exposes a library, not a service.
+# The file records the call contract that callers and tests rely on.
+# Source of truth is the code: src/backend/mod.rs, src/sparse.rs, src/scan.rs, src/spikes.rs.
+contract: sparsl-public-api
+version: 0.3.0
+language: rust
+minimum_rust_version: "1.100"   # Cargo.toml rust-version
+
+backends:
+  - name: CpuSequential
+    available: always
+    role: determinism reference
+  - name: CpuParallel
+    available: always
+    guarantee: bit-identical to CpuSequential
+  - name: Metal
+    available: macOS, cargo feature `metal`, real device, not quarantined
+    guarantee: bit-identical to itself run to run; within a published tolerance of CPU
+  - name: Cuda
+    available: never
+    note: declared so reports can name it; Device::try_new always returns BackendUnavailable
+
+operations:
+  - name: Device::try_new
+    signature: "fn try_new(backend: Backend) -> Result<Device, BackendUnavailable>"
+    contract: >-
+      One availability gate for every backend, then a check that the opened
+      substrate matches the request. No fallback. The error carries the reason.
+  - name: available_backends
+    signature: "fn available_backends() -> Vec<Backend>"
+    contract: lists only backends that can run, so a benchmark driven by it cannot print a two-arm table of one substrate
+  - name: Device::prepare
+    signature: "fn prepare(&self, csr: &Csr, ncols: usize, weights: &[f32]) -> Result<SparseOp, SparsePlanError>"
+    contract: >-
+      Validates connectivity (validate_csr) before upload. Variants: prepare_with_transpose,
+      prepare_f16, prepare_bf16, prepare_with(precision), prepare_f16_with_transpose,
+      prepare_bf16_with_transpose.
+    errors: [EmptyRowPtr, NonZeroStart, NotMonotonic, NnzMismatch, ColumnOutOfRange, RowUnsorted, NcolsMismatch, TooLarge, WeightsLen, Allocation, Backend]
+  - name: SparseOp::spmv
+    signature: "fn spmv(&self, x: &[f32], y: &mut [f32]) -> Result<(), OpError>"
+    contract: "y += A*x; accumulates into y, caller clears it for a plain product"
+  - name: SparseOp::spmv_t
+    signature: "fn spmv_t(&self, x: &[f32], y: &mut [f32]) -> Result<(), OpError>"
+    contract: "y += A^T*x; requires a reverse index, else OpError::TransposeNotPrepared"
+  - name: SparseOp::spmm
+    signature: "fn spmm(&self, x: &[f32], n_vec: usize, y: &mut [f32]) -> Result<(), OpError>"
+    contract: >-
+      Y += A*X for n_vec vectors; batch-minor layout x[c * n_vec + v]; n_vec == 1 is
+      bit-identical to spmv on the same backend; ncols*n_vec and nrows*n_vec overflow is
+      OpError::SizeOverflow before any operand is read or output mutated.
+  - name: SparseOp::spmv_spikes
+    signature: "fn spmv_spikes(&self, spikes: &[u32], y: &mut [f32]) -> Result<(), OpError>"
+    contract: bit-identical to spmv on the same spikes expanded to 0.0/1.0, on the same backend
+  - name: SparseOp::fused_spmv_lif
+    signature: "fn fused_spmv_lif(&self, x: &[f32], v: &mut [f32], theta: &mut [f32], spikes: &mut [bool], params: LifParams) -> Result<(), OpError>"
+    contract: "v <- v*decay + current; on v >= theta the cell spikes, v resets to v_reset, theta += delta_theta"
+  - name: SparseOp::set_weights
+    signature: "fn set_weights(&mut self, weights: &[f32]) -> Result<(), OpError>"
+    contract: re-applies the operator's quantisation; updates forward and transposed products together
+  - name: Device::assoc_scan
+    signature: "fn assoc_scan(&self, xs: &[State]) -> Result<Vec<State>, OpError>"
+    contract: CPU arms bit-identical to assoc_scan_sequential; Metal reassociates and is held to tolerance_for_scan
+  - name: Device::reset_metal
+    signature: "fn reset_metal() -> Result<(), MetalResetError>"
+    contract: clears Metal quarantine only when no stalled command buffer can still touch retained resources
+
+tolerance_functions:
+  rule: compare GPU against CPU with the function matching the operation, never with == or a literal epsilon
+  functions:
+    - tolerance_for_elementwise(max_abs_operand)   # pass the largest operand, not the result
+    - tolerance_for_spmv(max_row_nnz, max_abs_term, max_abs_result)
+    - tolerance_for_spmv_f16(max_row_nnz, max_abs_term, max_abs_result)
+    - tolerance_for_spmv_bf16(max_row_nnz, max_abs_term, max_abs_result)
+    - tolerance_for_spmv_narrow(precision, max_row_nnz, max_abs_term, max_abs_result)
+    - tolerance_for_scan(prefix_len, magnitude_envelope)
+  pass: the longest row and the longest prefix compared, not the mean
+
+errors:
+  BackendUnavailable: Device::try_new for a backend that cannot run
+  SparsePlanError: Device::prepare* rejecting malformed connectivity or weights
+  OpError: per-call length, overflow, missing reverse index, device refusal (Backend) and terminal or timed-out execution (Execution)
+  LifParamsError: non-finite LIF parameter
+  CsrError: Csr and Csc construction
+  MetalResetError: Device::reset_metal refusal
+
+not_public:
+  - module: backend::metal
+    reason: MetalDevice::prepare trusts its SparseShape and kernels index x[col[i]] unchecked; SparseOp is the only route
