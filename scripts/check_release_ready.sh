@@ -51,6 +51,24 @@ if ! grep -q "^\[${version}\]:" CHANGELOG.md; then
   exit 1
 fi
 
+python3 - <<'PY'
+import pathlib, re, sys
+text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+m = re.search(r"^## \[Unreleased\]\s*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+if m:
+    body = m.group(1)
+    # Before cutting a release, [Unreleased] must not carry leftover bullet entries
+    # (move them into the new version heading first).
+    bullets = [line.strip() for line in body.splitlines() if re.match(r"^\s*[-*]\s+\S", line)]
+    if bullets:
+        print(
+            f"error: CHANGELOG.md [Unreleased] still has {len(bullets)} unmoved entry bullet(s); "
+            "move them under the release heading before tagging",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+PY
+
 if [[ -f Cargo.lock ]]; then
   lock_ver="$(
     CRATE="$crate" python3 - <<'PY'
