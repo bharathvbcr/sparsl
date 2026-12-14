@@ -662,6 +662,33 @@ FUSED_LIF_INDEXED_KERNEL(fused_spmv_lif_indexed_l32_kernel, SIMD_LANES)
 FUSED_SPIKES_LIF_INDEXED_KERNEL(fused_spmv_spikes_lif_indexed_l32_kernel, SIMD_LANES)
 SPMM_INDEXED_KERNEL(csr_spmm_indexed_l32_kernel, SIMD_LANES)
 
+// Benchmark-only 32-lane SpMV variant using hardware `simd_sum` instead of the
+// `simd_shuffle_xor` butterfly (`fold_lanes<32>`), so `examples/lane_sweep.rs`
+// can reproduce and verify the butterfly-vs-`simd_sum` ratio directly.
+kernel void csr_spmv_simd_sum_kernel(
+    device const uint*  row_ptr [[buffer(0)]],
+    device const uint*  col_ind [[buffer(1)]],
+    device const float* values  [[buffer(2)]],
+    device const float* x       [[buffer(3)]],
+    device float*       y       [[buffer(4)]],
+    constant uint&      n_rows  [[buffer(5)]],
+    uint tid               [[thread_position_in_threadgroup]],
+    uint group_id          [[threadgroup_position_in_grid]],
+    uint threads_per_group [[threads_per_threadgroup]]
+) {
+    const ulong row = line_for<SIMD_LANES>(group_id, threads_per_group, tid);
+    if (row >= (ulong)n_rows) { return; }
+    const uint lane = tid % SIMD_LANES;
+    const uint line_start = row_ptr[row];
+    const uint line_end = row_ptr[row + 1];
+    float acc = 0.0f;
+    for (ulong i = (ulong)line_start + lane; i < (ulong)line_end; i += (ulong)SIMD_LANES) {
+        acc += values[i] * x[col_ind[i]];
+    }
+    const float total = simd_sum(acc);
+    if (lane == 0u) { y[row] += total; }
+}
+
 #undef SPMV_KERNEL
 #undef SPMV_SPIKES_KERNEL
 #undef SPMV_T_KERNEL

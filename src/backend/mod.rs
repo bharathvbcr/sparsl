@@ -47,6 +47,35 @@ pub(crate) mod metal;
 
 pub mod cuda;
 
+/// Benchmark-only selector for explicit Metal SpMV lane-width tiers.
+///
+/// Hidden from the public API docs so production callers keep using
+/// [`SparseOp::spmv`]'s deterministic shape-based routing (`RowKernel::for_shape`).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalLaneVariant {
+    /// One lane per row (`csr_spmv_l1_kernel`).
+    Scalar,
+    /// Eight lanes per row (`csr_spmv_l8_kernel`).
+    Vec8,
+    /// Thirty-two lanes per row with `simd_shuffle_xor` butterfly (`csr_spmv_l32_kernel`).
+    Simd,
+    /// Thirty-two lanes per row with hardware `simd_sum` (`csr_spmv_simd_sum_kernel`).
+    SimdSum,
+}
+
+impl MetalLaneVariant {
+    #[doc(hidden)]
+    pub const fn label(self) -> &'static str {
+        match self {
+            MetalLaneVariant::Scalar => "1 lane (Scalar)",
+            MetalLaneVariant::Vec8 => "8 lanes (Vec8)",
+            MetalLaneVariant::Simd => "32 lanes (Simd)",
+            MetalLaneVariant::SimdSum => "32 lanes (simd_sum)",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Backend identity and availability
 // ---------------------------------------------------------------------------
@@ -1425,6 +1454,44 @@ impl SparseOp {
             }
             #[cfg(all(target_os = "macos", feature = "metal"))]
             OpResident::Metal(op) => op.spmv(x, y),
+        }
+    }
+
+    /// Benchmark-only hook: run `dispatches` back-to-back f32 SpMV encodings of
+    /// an explicit Metal lane variant in one command buffer.
+    ///
+    /// Preserves all input validation (`x`, `y`, `dispatches >= 1`) and fails
+    /// closed on non-Metal operators. Production callers should use
+    /// [`SparseOp::spmv`].
+    #[doc(hidden)]
+    pub fn bench_metal_spmv_dispatches(
+        &self,
+        variant: MetalLaneVariant,
+        dispatches: usize,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<(), OpError> {
+        if dispatches == 0 {
+            return Err(OpError::Backend {
+                reason: "bench_metal_spmv_dispatches requires dispatches >= 1",
+            });
+        }
+        require_min_len("x", x.len(), self.shape.ncols())?;
+        require_len("y", y.len(), self.shape.nrows())?;
+        match &self.resident {
+            OpResident::Cpu { .. } => {
+                let _ = variant;
+                Err(OpError::Backend {
+                    reason: "bench_metal_spmv_dispatches requires a Metal SparseOp",
+                })
+            }
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => {
+                if self.shape.nrows() == 0 {
+                    return Ok(());
+                }
+                op.bench_spmv_dispatches(variant, dispatches, x, y)
+            }
         }
     }
 

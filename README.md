@@ -100,7 +100,7 @@ Within the broader neural and scientific computing ecosystem:
 **The Modularity Rationale (Why a Dedicated Extension):**
 1. **Decoupled Compile Cycles:** Sparse computing logic, prefix scans, and extensive property-based mutation campaigns (`proptest`) remain isolated from universal neural network autograd, dense GEMM, and model training dependencies.
 2. **Isolated Hardware Requirements:** Runs portably on any CPU (x86_64, aarch64) with optional Apple Silicon Metal compute without requiring CUDA/wgpu or dense tensor runtime frameworks.
-3. **Independent Profiling:** Micro-benchmarking crossover thresholds (where sparse CSR representations outperform dense GEMMs across matrix dimensions and density percentages) requires specialized crossover benchmark suites (`scan_crossover`, `spike_crossover`, `narrow_crossover`).
+3. **Independent Profiling:** Micro-benchmarking crossover thresholds requires dedicated crossover harnesses: `dense_crossover` benchmarks where sparse CSR SpMV and SpMM outperform dense GEMV/GEMM and Apple Accelerate Sparse BLAS across dimensions and densities (`--features metal,accelerate` on macOS, or portable CPU-only), while `crossover`, `batch_crossover`, `lane_sweep`, `scan_crossover`, `spike_crossover`, and `narrow_crossover` measure substrate, batching, Metal lane-width, scan, packed-spike, and narrow-weight crossovers.
 4. **Clean Separation of Concerns:** Downstream event-driven simulations can import `sparsl` directly without dragging in dense autograd, optimizer matrices, or large model runtime graphs.
 
 ---
@@ -219,7 +219,7 @@ That note is the reason the differential suite treats spikes inside a tolerance 
 
 On Metal every line-parallel kernel — SpMV in f32, binary16 and bfloat16, the packed-spike product, the transposed product, batched SpMM and the fused LIF step — is one template instantiated at three lane counts: 1, 8 or 32 lanes per line. One thread per row is the natural CSR loop and the wrong way to feed this memory system, because the 32 lanes of a simdgroup then read 32 addresses one row apart and nothing coalesces; a team of `LPR` lanes reads `LPR` adjacent entries per issued load, at the cost of `LPR - k` idle lanes on a row of `k < LPR` entries. The operator picks its width once, from its own mean line length (`RowKernel::for_shape` in `src/backend/metal.rs`): one lane below 12 entries, eight lanes up to 64, a whole simdgroup above. Plain SpMV, the spike path, the batched product and the fused step all read that one decision, which is what keeps the spike-versus-dense and batch-column-versus-SpMV bit-identities structural rather than a coincidence of shape.
 
-Measured on an M5 Pro with the total non-zero count held at 8M and the line length swept, twenty dispatches per command buffer so the clock sees the kernel and not the submission, six paired order-balanced rounds of ten calls (2026-09-04). Each entry is the previous one-thread-per-row kernel's time divided by the width's, so above 1 is faster:
+**Retained historical measurement (2026-09-04, M5 Pro):** total non-zero count held at 8M with line length swept, twenty dispatches per command buffer, six paired order-balanced rounds of ten calls (raw logs, per-row spreads, and matrix seeds were not archived when that table was taken). Each entry is the previous one-thread-per-row kernel's time divided by the width's, so above 1 is faster:
 
 ```text
   nnz/row     2     4     6     8    12    16    24    32    48    64   128   256   512
@@ -228,7 +228,7 @@ Measured on an M5 Pro with the total non-zero count held at 8M and the line leng
   32 lanes 0.41  0.59  0.67  0.67  1.02  1.36  1.55  1.70  1.78  1.97  1.89  1.47  1.73
 ```
 
-The one-lane tier is the old scalar loop under uniform dispatch and is never slower than it. The previous one-simdgroup-per-row kernel, which folded with a hardware `simd_sum`, measured within 2% of the 32-lane butterfly at every point, so unifying the tiers under one shuffle reduction gave nothing up. Both thresholds sit at the first measured point where the wider team wins, not the first tie: choosing a width too eagerly silently regresses every short-line workload, while choosing it too late only leaves throughput unclaimed.
+**Reproducible verification harness:** `cargo run --release --features metal --example lane_sweep`. It runs the same 13 shapes (`nnz/row` from 2 to 512 at 8M total non-zeros, fixed seed `0x51A4_E001 ^ nnz_per_row`, 20 dispatches per command buffer) across `Scalar` (1 lane), `Vec8` (8 lanes), `Simd` (32-lane butterfly), and `SimdSum` (32-lane hardware `simd_sum`). Before timing each shape, every variant must pass `CpuSequential` parity within `tolerance_for_spmv`. It reports paired medians, max/min spreads, `simd_sum` ratios against the 32-lane butterfly, and provenance (`Device::label()`, git revision, dirty state), and flags any row exceeding `SPARSL_BENCH_MAX_SPREAD` (default `1.15`) as `NOISY` so noisy rows cannot justify moving `VEC_ROW_MIN_MEAN_NNZ` (`12`) or `SIMD_ROW_MIN_MEAN_NNZ` (`64`). Both thresholds sit at the first measured point where the wider team wins rather than the first tie: choosing a width too eagerly silently regresses every short-line workload, while choosing it too late only leaves throughput unclaimed.
 
 ### The scan, on both substrates
 
@@ -264,17 +264,39 @@ misreported as a slice-length mismatch.
 | 10,000 | 5M | 32 | 19.106 | 1.464 | **13.1×** |
 
 Metal GPU, `cargo run --release --features metal --example batch_crossover`.
-These historical numbers compare `spmm` against `n_vec` separate `spmv` calls
-**on the same backend**. The current harness resets each accumulating output,
-warms both arms in balanced order, then reports medians and max/min spreads from
-eight paired, order-alternating rounds. Before timing, it requires batched SpMM
-to match repeated SpMV bit-for-bit on that backend, so a missing write or layout
-regression fails instead of looking fast. Pairing reduces load and clock-order
-bias; the reported spread shows what remains. It also prints the revision and
-dirty state, build/features, host/device/load, Rayon pool, workload seed, and
-bounded sampling configuration. Cross-backend numbers remain deliberately
-absent: the earlier run had load average 49, where Rayon contended for cores and
-Metal did not, so that crossover said more about the machine than the kernels.
+These retained historical numbers compare `spmm` against `n_vec` separate `spmv`
+calls **on the same backend** — they are not a comparison against dense GEMM or
+vendor BLAS. The current `batch_crossover` harness resets each accumulating
+output, warms both arms in balanced order, then reports medians and max/min
+spreads from eight paired, order-alternating rounds. Before timing, it requires
+batched SpMM to match repeated SpMV bit-for-bit on that backend, so a missing
+write or layout regression fails instead of looking fast. Pairing reduces load
+and clock-order bias; the reported spread shows what remains. It also prints the
+revision and dirty state, build/features, host/device/load, Rayon pool, workload
+seed, and bounded sampling configuration. Cross-backend numbers remain
+deliberately absent from that table: the earlier run had load average 49, where
+Rayon contended for cores and Metal did not, so that crossover said more about
+the machine than the kernels.
+
+To compare `sparsl` CSR SpMV and SpMM against external dense GEMV/GEMM and
+vendor sparse baselines across dimensions (`512..=4096`) and densities
+(`0.5%..=20%`), run:
+
+```bash
+# macOS / Apple Silicon (includes Metal, Apple Accelerate CBLAS dense, and Accelerate Sparse BLAS)
+cargo run --release --features metal,accelerate --example dense_crossover
+
+# Portable CPU-only (compares sparsl CPU arms against a portable dense CPU reference)
+cargo run --release --example dense_crossover
+```
+
+`examples/dense_crossover.rs` uses fixed seeds (`0xDE45_E001 ^ (n << 8) ^ density_idx`),
+verifies numerical parity on every arm against an independent scalar oracle
+before timing, runs paired order-balanced rounds, reports per-arm and paired
+ratio spreads, and flags any row above `SPARSL_BENCH_MAX_SPREAD` (default `1.20`)
+as `NOISY`. The `accelerate` feature links Apple's `Accelerate` framework only
+inside the example on macOS, leaving the core `sparsl` crate free of Apple
+Accelerate dependencies on every target.
 
 ### The transposed product
 

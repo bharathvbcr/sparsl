@@ -151,6 +151,8 @@ jobs:
           cargo run --locked --release --features metal --example spike_crossover
           cargo run --locked --release --features metal --example scan_crossover
           cargo run --locked --release --features metal --example batch_crossover
+          cargo run --locked --release --features metal --example lane_sweep
+          cargo run --locked --release --features metal,accelerate --example dense_crossover
 
   # ---------------------------------------------------------------------------
   # Unverified, `rust-version` is just a string in a manifest, so this builds

@@ -232,13 +232,14 @@ use host_copy_probe::{note_host_copy, note_submission};
 ///
 /// A team of `LPR` lanes coalesces `LPR` adjacent entries per issued load and
 /// idles `LPR - k` lanes on a line of `k < LPR` entries, so the right width
-/// follows the mean line length. Measured on an M5 Pro with the total
-/// non-zero count held at 8M and the line length swept -- so what moves
-/// between points is lane occupancy and coalescing, not the amount of work --
-/// and with twenty dispatches per command buffer so the clock sees the kernel
-/// rather than the submission (2026-09-04). Six paired, order-balanced rounds
-/// of ten calls; each entry is the previous one-thread-per-row kernel's time
-/// divided by the width's time at the same shape, so above 1 is faster:
+/// follows the mean line length.
+///
+/// **Retained historical measurement (2026-09-04, M5 Pro):** total non-zero
+/// count held at 8M with line length swept and twenty dispatches per command
+/// buffer, six paired order-balanced rounds of ten calls (raw logs, spreads,
+/// and workload seeds were not archived when those numbers were taken). Each
+/// entry was the previous one-thread-per-row kernel's time divided by the
+/// width's time at the same shape, so above 1 is faster:
 ///
 /// ```text
 ///   nnz/row     2     4     6     8    12    16    24    32    48    64   128   256   512
@@ -247,16 +248,22 @@ use host_copy_probe::{note_host_copy, note_submission};
 ///   32 lanes 0.41  0.59  0.67  0.67  1.02  1.36  1.55  1.70  1.78  1.97  1.89  1.47  1.73
 /// ```
 ///
-/// The one-lane kernel is the old scalar loop under uniform dispatch and is
-/// never slower than it. Eight lanes trail one lane by 8% at 8 entries and
-/// overtake it at 12, then hold a 1.3-1.95x win to 64; the full simdgroup
-/// ties them at 64 and pulls ahead from 128 (1.89 against 1.55). The previous
-/// `simd_sum` kernel measured within 2% of the 32-lane butterfly at every
-/// point, so unifying the tiers gave nothing up. Both thresholds sit at the
-/// first measured point where the wider team wins rather than at the first
-/// tie: the asymmetric error is choosing a width too eagerly, which silently
-/// regresses every short-line workload, while choosing it too late only
-/// leaves throughput unclaimed.
+/// **Reproducible verification harness:** run
+/// `cargo run --release --features metal --example lane_sweep` on bare-metal
+/// Apple silicon. It sweeps the same 13 shapes (`nnz/row` 2..=512 at 8M
+/// non-zeros, fixed seed `0x51A4_E001 ^ nnz_per_row`, 20 dispatches per
+/// command buffer) across `Scalar` (1 lane), `Vec8` (8 lanes), `Simd` (32-lane
+/// butterfly), and `SimdSum` (32-lane hardware `simd_sum`), checks every
+/// variant against `CpuSequential` before timing, reports paired medians and
+/// max/min spreads, and flags any row exceeding `SPARSL_BENCH_MAX_SPREAD`
+/// (default `1.15`).
+///
+/// `VEC_ROW_MIN_MEAN_NNZ` (`12`) and `SIMD_ROW_MIN_MEAN_NNZ` (`64`) sit at the
+/// first point where the wider team wins rather than at the first tie:
+/// choosing a width too eagerly silently regresses short-line workloads, while
+/// choosing it too late only leaves throughput unclaimed. Do not move either
+/// constant unless a clean, non-noisy `lane_sweep` run on bare-metal Apple
+/// silicon establishes a shifted crossover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKernel {
     /// One thread per line. Wastes no lanes on short lines.
@@ -610,6 +617,8 @@ pub struct MetalDevice {
     /// The line-parallel pipelines, one set per [`RowKernel`] tier, indexed
     /// by the tier's discriminant.
     tiers: [LinePipelines; 3],
+    /// Benchmark-only 32-lane `simd_sum` SpMV pipeline for `examples/lane_sweep.rs`.
+    spmv_simd_sum: ComputePipelineState,
     scan_chunk: ComputePipelineState,
     scan_offsets: ComputePipelineState,
     scan_apply: ComputePipelineState,
@@ -785,6 +794,7 @@ impl MetalDevice {
             tier_pipelines(RowKernel::Vec8)?,
             tier_pipelines(RowKernel::Simd)?,
         ];
+        let spmv_simd_sum = pipeline("csr_spmv_simd_sum_kernel")?;
         let scan_chunk = pipeline("scan_chunk")?;
         let scan_offsets = pipeline("scan_block_offsets")?;
         let scan_apply = pipeline("scan_apply_offsets")?;
@@ -810,6 +820,7 @@ impl MetalDevice {
         let mut widths: Vec<(String, &ComputePipelineState)> = vec![
             ("lif_integrate_kernel".to_string(), &lif),
             ("pack_uchar_spikes_kernel".to_string(), &pack_uchar_spikes),
+            ("csr_spmv_simd_sum_kernel".to_string(), &spmv_simd_sum),
         ];
         for tier in RowKernel::ALL {
             let s = tier.suffix();
@@ -866,6 +877,7 @@ impl MetalDevice {
             device,
             queue: Mutex::new(queue),
             tiers,
+            spmv_simd_sum,
             scan_chunk,
             scan_offsets,
             scan_apply,
@@ -2208,6 +2220,73 @@ impl MetalSparse {
         if check_canary && scratch.y_external.is_none() {
             scratch.y.assert_intact();
         }
+        Ok(())
+    }
+
+    /// Benchmark-only hook: encode `dispatches` back-to-back f32 SpMV calls of
+    /// an explicit lane variant into a single command buffer.
+    ///
+    /// Lengths and `dispatches >= 1` are checked by
+    /// `SparseOp::bench_metal_spmv_dispatches`. Production routing in `spmv`
+    /// never calls this path.
+    pub fn bench_spmv_dispatches(
+        &self,
+        variant: super::MetalLaneVariant,
+        dispatches: usize,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<(), OpError> {
+        let mut guard = self.scratch.lock().map_err(|_| OpError::Backend {
+            reason: "sparsl scratch mutex is poisoned",
+        })?;
+        let scratch = &mut *guard;
+        ensure_device_healthy()?;
+        if scratch.x_external.is_none() {
+            write_from(&scratch.x, &x[..self.shape.ncols]);
+        }
+        if scratch.y_external.is_none() {
+            scratch.y.write(y);
+        }
+
+        let cb = self
+            .device
+            .command_buffer("bench_spmv: Metal returned no command buffer")?;
+        let enc = cb.computeCommandEncoder().ok_or(OpError::Backend {
+            reason: "bench_spmv: Metal returned no compute encoder",
+        })?;
+        let x_buf = scratch.x_buf();
+        let y_buf = scratch.y_buf();
+        let (pipeline, kernel) = match variant {
+            super::MetalLaneVariant::Scalar => {
+                (&self.device.tier(RowKernel::Scalar).spmv, RowKernel::Scalar)
+            }
+            super::MetalLaneVariant::Vec8 => {
+                (&self.device.tier(RowKernel::Vec8).spmv, RowKernel::Vec8)
+            }
+            super::MetalLaneVariant::Simd => {
+                (&self.device.tier(RowKernel::Simd).spmv, RowKernel::Simd)
+            }
+            super::MetalLaneVariant::SimdSum => (&self.device.spmv_simd_sum, RowKernel::Simd),
+        };
+        enc.setComputePipelineState(pipeline);
+        set_buf(&enc, 0, &self.row_ptr);
+        set_buf(&enc, 1, &self.col);
+        set_buf(&enc, 2, &self.values);
+        set_buf(&enc, 3, x_buf);
+        set_buf(&enc, 4, y_buf);
+        set_u32(&enc, 5, self.shape.nrows as u32);
+        for _ in 0..dispatches {
+            dispatch_lines(&enc, kernel, &self.device, pipeline, self.shape.nrows);
+        }
+        enc.endEncoding();
+        submit_and_wait(cb, "bench_spmv", &mut scratch.completion)?;
+        if scratch.y_external.is_none() {
+            scratch.y.assert_intact();
+            read_into(&scratch.y.buffer, y);
+        } else {
+            read_into(scratch.y_buf(), y);
+        }
+        drop(guard);
         Ok(())
     }
 

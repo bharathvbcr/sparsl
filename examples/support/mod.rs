@@ -284,6 +284,42 @@ pub fn balanced_arm_order(round: usize, arm_count: usize) -> impl Iterator<Item 
     })
 }
 
+/// Load a bounded positive integer from an environment variable.
+#[allow(dead_code)] // Used by harnesses with workload-specific knobs.
+pub fn env_bounded_count(
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    env_count(name, default, min, max)
+}
+
+/// Load the maximum acceptable max/min spread from `SPARSL_BENCH_MAX_SPREAD`.
+///
+/// Any row whose sample spread or paired ratio spread exceeds this bound is
+/// flagged as noisy rather than used to justify a dispatch threshold change.
+#[allow(dead_code)] // Used by threshold-gating harnesses.
+pub fn env_max_spread(default: f64) -> Result<f64, String> {
+    match env::var("SPARSL_BENCH_MAX_SPREAD") {
+        Ok(raw) => parse_max_spread(Some(&raw), default),
+        Err(env::VarError::NotPresent) => parse_max_spread(None, default),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err("SPARSL_BENCH_MAX_SPREAD is not valid Unicode".to_owned())
+        }
+    }
+}
+
+/// Return `true` when any observed spread is non-finite or exceeds `max_spread`.
+#[allow(dead_code)] // Used by threshold-gating harnesses.
+pub fn exceeds_noise_bound(spreads: &[f64], max_spread: f64) -> bool {
+    !max_spread.is_finite()
+        || max_spread < 1.0
+        || spreads
+            .iter()
+            .any(|&spread| !spread.is_finite() || spread > max_spread)
+}
+
 pub fn milliseconds_per_iteration(elapsed: Duration, iterations: usize) -> f64 {
     assert!(iterations > 0, "benchmark iteration count must be positive");
     elapsed.as_secs_f64() * 1000.0 / iterations as f64
@@ -334,12 +370,13 @@ pub fn print_provenance(benchmark: &str, config: BenchConfig) {
     };
     println!("  source_reproducible_from_revision: {source_reproducible}");
     println!(
-        "  build: profile={profile}, arch={}, os={}, pointer_width={}, metal={}, cuda={}",
+        "  build: profile={profile}, arch={}, os={}, pointer_width={}, metal={}, cuda={}, accelerate={}",
         env::consts::ARCH,
         env::consts::OS,
         usize::BITS,
         cfg!(feature = "metal"),
-        cfg!(feature = "cuda")
+        cfg!(feature = "cuda"),
+        cfg!(feature = "accelerate")
     );
     println!(
         "  rustc_on_path: {}",
@@ -434,6 +471,23 @@ fn parse_bounded_count(
     Ok(value)
 }
 
+#[allow(dead_code)]
+fn parse_max_spread(raw: Option<&str>, default: f64) -> Result<f64, String> {
+    let value = match raw {
+        Some(raw) => raw
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("SPARSL_BENCH_MAX_SPREAD must be a float, got {raw:?}"))?,
+        None => default,
+    };
+    if !value.is_finite() || !(1.01..=10.0).contains(&value) {
+        return Err(format!(
+            "SPARSL_BENCH_MAX_SPREAD must be finite and in 1.01..=10.0, got {value}"
+        ));
+    }
+    Ok(value)
+}
+
 fn command_output(program: &str, args: &[&str]) -> String {
     match Command::new(program).args(args).output() {
         Ok(output) if output.status.success() => normalize_command_output(&output.stdout),
@@ -471,9 +525,9 @@ fn normalize_command_output(stdout: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        balanced_arm_order, max_abs_finite, max_abs_product, max_row_nnz, paired_ratio_stats,
-        parse_bounded_count, reference_spmv, require_even_sample_rounds, time_zeroed_output,
-        verify_float_output, SampleStats,
+        balanced_arm_order, exceeds_noise_bound, max_abs_finite, max_abs_product, max_row_nnz,
+        paired_ratio_stats, parse_bounded_count, parse_max_spread, reference_spmv,
+        require_even_sample_rounds, time_zeroed_output, verify_float_output, SampleStats,
     };
     use sparsl::Csr;
 
@@ -629,5 +683,19 @@ mod tests {
             .expect("repeated products");
         assert!(elapsed.is_finite());
         assert_eq!(output, vec![8.0, -15.0]);
+    }
+
+    #[test]
+    fn noise_bound_parser_and_classifier_flag_high_spread_rows() {
+        assert_eq!(parse_max_spread(None, 1.15), Ok(1.15));
+        assert_eq!(parse_max_spread(Some(" 1.25 "), 1.15), Ok(1.25));
+        assert!(parse_max_spread(Some("1.00"), 1.15).is_err());
+        assert!(parse_max_spread(Some("10.5"), 1.15).is_err());
+        assert!(parse_max_spread(Some("NaN"), 1.15).is_err());
+
+        assert!(!exceeds_noise_bound(&[1.02, 1.14, 1.15], 1.15));
+        assert!(exceeds_noise_bound(&[1.02, 1.16], 1.15));
+        assert!(exceeds_noise_bound(&[f64::NAN], 1.15));
+        assert!(exceeds_noise_bound(&[1.01], f64::NAN));
     }
 }
