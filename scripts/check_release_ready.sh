@@ -7,10 +7,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+release_mode=0
+if [[ "${1:-}" == "--release" || "${GITHUB_REF_TYPE:-}" == "tag" || "${SPARSL_RELEASE_TAG:-0}" == "1" ]]; then
+  release_mode=1
+fi
+
 crate="$(sed -n 's/^name = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 if [[ -z "$crate" || -z "$version" ]]; then
   echo "error: could not parse name/version from Cargo.toml" >&2
+  exit 1
+fi
+
+is_dev=0
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev$ ]]; then
+  is_dev=1
+  if [[ "$release_mode" -eq 1 ]]; then
+    echo "error: release tag cannot use pre-release version '$version'" >&2
+    exit 1
+  fi
+elif ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: Cargo.toml version '$version' is neither x.y.z nor x.y.z-dev" >&2
   exit 1
 fi
 
@@ -20,15 +37,36 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+version_ok() {
+  local found="$1"
+  local expected="$2"
+  if [[ "$found" == "$expected" ]]; then
+    return 0
+  fi
+  if [[ "$is_dev" -eq 1 && "$found" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    local base="${expected%-dev}"
+    if python3 - "$found" "$base" <<'PY'
+import sys
+a = tuple(int(x) for x in sys.argv[1].split("."))
+b = tuple(int(x) for x in sys.argv[2].split("."))
+sys.exit(0 if a <= b else 1)
+PY
+    then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 readme_ver="$(
   python3 - <<'PY'
 import pathlib, re, sys
 text = pathlib.Path("README.md").read_text()
-m = re.search(r"\*\*Status\*\* \| \[`([0-9]+\.[0-9]+\.[0-9]+)`\]", text)
+m = re.search(r"\*\*Status\*\* \| \[`([0-9]+\.[0-9]+\.[0-9]+(?:-dev)?)`\]", text)
 sys.stdout.write(m.group(1) if m else "")
 PY
 )"
-if [[ "$readme_ver" != "$version" ]]; then
+if ! version_ok "$readme_ver" "$version"; then
   echo "error: README Status is '${readme_ver:-<missing>}' but Cargo.toml is '$version'" >&2
   exit 1
 fi
@@ -37,17 +75,21 @@ changelog_ver="$(
   python3 - <<'PY'
 import pathlib, re, sys
 text = pathlib.Path("CHANGELOG.md").read_text()
-m = re.search(r"^## \[([0-9]+\.[0-9]+\.[0-9]+)\]", text, re.M)
+m = re.search(r"^## \[([0-9]+\.[0-9]+\.[0-9]+(?:-dev)?)\]", text, re.M)
 sys.stdout.write(m.group(1) if m else "")
 PY
 )"
-if [[ "$changelog_ver" != "$version" ]]; then
+if ! version_ok "$changelog_ver" "$version"; then
   echo "error: newest CHANGELOG version is '${changelog_ver:-<missing>}' but Cargo.toml is '$version'" >&2
   exit 1
 fi
 
-if ! grep -q "^\[${version}\]:" CHANGELOG.md; then
-  echo "error: CHANGELOG.md missing footer link [$version]:" >&2
+footer_ver="$version"
+if [[ "$is_dev" -eq 1 ]]; then
+  footer_ver="$changelog_ver"
+fi
+if ! grep -q "^\[${footer_ver}\]:" CHANGELOG.md; then
+  echo "error: CHANGELOG.md missing footer link [$footer_ver]:" >&2
   exit 1
 fi
 
