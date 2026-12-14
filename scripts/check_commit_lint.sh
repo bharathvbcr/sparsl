@@ -61,7 +61,8 @@ diff_text="$(git diff -U0 "${BASE_REF}...${HEAD_REF}" -- .)"
 breaking_reasons=()
 
 if printf '%s\n' "$diff_text" | awk '
-  /^diff --git / { in_cargo = ($0 ~ /Cargo\.toml$/); next }
+  /^diff --git / { in_cargo = ($0 ~ /\/Cargo\.toml$/); next }
+  /^(---|\+\+\+) / { next }
   in_cargo && /^[+-][[:space:]]*rust-version[[:space:]]*=/ { found = 1 }
   END { exit(found ? 0 : 1) }
 '; then
@@ -69,14 +70,20 @@ if printf '%s\n' "$diff_text" | awk '
 fi
 
 if printf '%s\n' "$diff_text" | awk '
-  /^diff --git / { in_gomod = ($0 ~ /go\.mod$/); next }
+  /^diff --git / { in_gomod = ($0 ~ /\/go\.mod$/); next }
+  /^(---|\+\+\+) / { next }
   in_gomod && /^[+-]go[[:space:]]+[0-9]/ { found = 1 }
   END { exit(found ? 0 : 1) }
 '; then
   breaking_reasons+=("go directive in go.mod")
 fi
 
-if printf '%s\n' "$diff_text" | grep -Eq '^[+-].*\bTESSL_ABI_VERSION\b'; then
+if printf '%s\n' "$diff_text" | awk '
+  /^diff --git / { in_abi = ($0 ~ /\.(rs|h|c)$/); next }
+  /^(---|\+\+\+) / { next }
+  in_abi && /^[+-][[:space:]]*((pub(\([^)]*\))?[[:space:]]+)?const[[:space:]]+TESSL_ABI_VERSION([^A-Za-z0-9_]|$)|#[[:space:]]*define[[:space:]]+TESSL_ABI_VERSION([^A-Za-z0-9_]|$))/ { found = 1 }
+  END { exit(found ? 0 : 1) }
+'; then
   breaking_reasons+=("TESSL_ABI_VERSION")
 fi
 
