@@ -292,3 +292,76 @@ impl ToBits for [f32] {
         self.iter().map(|v| v.to_bits()).collect()
     }
 }
+
+#[test]
+fn bench_metal_spmv_dispatches_fails_closed_on_cpu_and_zero_dispatches() {
+    use sparsl::backend::MetalLaneVariant;
+
+    let csr = sparsl::Csr::from_adjacency(&[vec![0, 1], vec![1]]);
+    let op = Device::cpu_sequential()
+        .prepare(&csr, 2, &[1.0, 2.0, 3.0])
+        .expect("prepare");
+    let mut y = [0.0f32; 2];
+    assert!(op
+        .bench_metal_spmv_dispatches(MetalLaneVariant::Scalar, 0, &[1.0, 1.0], &mut y)
+        .is_err());
+    assert!(op
+        .bench_metal_spmv_dispatches(MetalLaneVariant::Scalar, 1, &[1.0, 1.0], &mut y)
+        .is_err());
+}
+
+#[cfg(all(target_os = "macos", feature = "metal"))]
+#[test]
+fn bench_metal_spmv_dispatches_all_variants_match_cpu_sequential() {
+    use sparsl::backend::MetalLaneVariant;
+    use sparsl::tolerance_for_spmv;
+
+    let mut rng = Rng::new(0x51A4_E002);
+    let csr = random_csr(64, 64, 24, &mut rng);
+    let weights = random_vec(csr.nnz(), 1.0, &mut rng);
+    let x = random_vec(64, 1.0, &mut rng);
+    let initial = random_vec(64, 0.5, &mut rng);
+
+    let cpu_op = Device::cpu_sequential()
+        .prepare(&csr, 64, &weights)
+        .expect("cpu prepare");
+    let mut expected = initial.clone();
+    cpu_op.spmv(&x, &mut expected).expect("cpu spmv");
+
+    let max_row_nnz = csr
+        .row_ptr()
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as usize)
+        .max()
+        .unwrap_or(0);
+    let max_ref = expected
+        .iter()
+        .map(|v| v.abs())
+        .fold(f32::MIN_POSITIVE, f32::max);
+    let tol = tolerance_for_spmv(max_row_nnz, 1.0, max_ref);
+
+    let metal_op = Device::try_new(Backend::Metal)
+        .expect("metal device")
+        .prepare(&csr, 64, &weights)
+        .expect("metal prepare");
+
+    for variant in [
+        MetalLaneVariant::Scalar,
+        MetalLaneVariant::Vec8,
+        MetalLaneVariant::Simd,
+        MetalLaneVariant::SimdSum,
+    ] {
+        let mut got = initial.clone();
+        metal_op
+            .bench_metal_spmv_dispatches(variant, 1, &x, &mut got)
+            .expect("metal bench dispatch");
+        for (row, (&actual, &want)) in got.iter().zip(&expected).enumerate() {
+            let delta = (actual - want).abs();
+            assert!(
+                delta.is_finite() && delta <= tol,
+                "{} row {row}: got {actual}, expected {want}, delta {delta} > tol {tol}",
+                variant.label()
+            );
+        }
+    }
+}
