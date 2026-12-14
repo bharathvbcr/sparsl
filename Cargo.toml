@@ -1,6 +1,6 @@
 [package]
 name = "sparsl"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.100"
 description = "Deterministic sparse + scan compute kernels for event-driven simulation, serving as the dedicated Sparse Computing extension of ojas"

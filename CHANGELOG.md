@@ -6,26 +6,32 @@ All notable changes to `sparsl` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-13
+
+Breaking toolchain floor bump: `rust-version` moves from `1.82` to `1.100`
+(`Cargo.toml`). Automated release management (`release-please`) and
+post-release `-dev` versioning are added for subsequent releases.
+
 ### Changed
 
-- **`rust-version` raised from 1.82 to 1.100 (owner decision, 2026-11-12), overriding the 1.82 floor
-  policy recorded below.** The floor was a deliberate choice measured on 2026-11-01; it is now
-  superseded, not wrong for the releases that carried it. The `msrv` CI job reads the number from
-  `Cargo.toml`, so it now installs 1.100 with no workflow edit. Reviewed for code that existed only
-  to satisfy 1.82: `crate::half` still carries binary16 as raw `u16` because `f16` is unstable on
-  rustc 1.100.0 too (E0658, checked), so nothing was simplified. The `proptest = "=1.6.0"` pin was
-  set to keep Cargo 1.82 able to parse the lockfile graph; that constraint no longer applies, but
-  lifting the pin is a dependency bump and is left for a separate decision. Added `.cargo/config.toml`
-  with `registry.global-min-publish-age = "3 days"` (dependency cooldown; resolution only).
+- **`rust-version` raised from 1.82 to 1.100 (owner decision, 2026-11-12).**
+  The earlier 1.82 floor (verified on 2026-11-01) is superseded starting with
+  `0.4.0`. The `msrv` CI job reads the version directly from `Cargo.toml`, so it
+  installs 1.100 with no workflow edit. Reviewed for code that existed only to
+  satisfy 1.82: `crate::half` still carries binary16 as raw `u16` because `f16`
+  is unstable on rustc 1.100.0 too (E0658, checked), so nothing was simplified.
+  The `proptest = "=1.6.0"` pin was set to keep Cargo 1.82 able to parse the
+  lockfile graph; that constraint no longer applies, but lifting the pin is a
+  dependency bump and is left for a separate decision. Added `.cargo/config.toml`
+  with `registry.global-min-publish-age = "3 days"` (dependency cooldown;
+  resolution only).
 
-- **The `msrv` job installs the `rust-version` Cargo.toml declares instead of a version written into
-  the workflow** (`.github/workflows/ci.yml`). `rust-version = "1.82"` is correct and stays: sparsl's
-  graph is `rand`, `rand_chacha`, `rayon` and the optional `objc2` Metal stack — nothing from ojas or
-  tessl — and the floor was measured on 2026-11-01 with `cargo +1.82 check --locked --all-targets`,
-  with and without `--features metal`, both clean. What changed is that the number now lives in one
-  place. It was spelled `1.82.0` in the job and `1.82` in the job name, which is exactly how the
-  sibling tessl repository came to run a job called "MSRV 1.82" against a crate that could no longer
-  build below 1.97: a path dependency raised its real floor and nothing compared the two spellings.
+- **The `msrv` job installs the `rust-version` `Cargo.toml` declares instead of
+  hard-coding a toolchain version in `.github/workflows/ci.yml`.** Historically
+  the workflow spelled `1.82.0` in the job and `1.82` in the job name (which
+  matched the 1.82 floor verified on 2026-11-01 before the 2026-11-12 bump to
+  1.100). Reading `rust-version` from `Cargo.toml` keeps the manifest and CI
+  single-sourced so they cannot silently drift apart.
 
 ## [0.3.0] — 2026-09-18
 
@@ -473,6 +479,8 @@ why each piece landed.
 - Canary sentinel buffers around every Metal allocation, and a golden output
   fingerprint pinned across releases.
 
+[Unreleased]: https://github.com/bharathvbcr/sparsl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.2.0
