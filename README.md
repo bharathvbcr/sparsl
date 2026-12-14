@@ -482,8 +482,9 @@ rather than one per format.
 | 20,000 | 78 KB | 2.4 KB | 1.28–1.33 ms | 1.15–1.25 ms | 1.04–1.11x |
 | 50,000 | 195 KB | 6.1 KB | 1.60–1.67 ms | 1.13–1.26 ms | **1.30–1.48x** |
 
-The current command requires both dense and packed paths to match an
-independent scalar oracle bit-for-bit before sampling. It then uses bounded
+The current command checks dense against packed bit-for-bit on the GPU and
+bounds each GPU arm against an independent scalar host oracle with
+`tolerance_for_spmv` before sampling. It then uses bounded
 warmup and eight paired AB/BA rounds by default, reporting median latency,
 per-arm max/min spread, and the paired dense/packed ratio's median and spread,
 along with source/build/host/device/load/sampling provenance. Every timed
@@ -496,7 +497,7 @@ The observed pattern is consistent with cache fit rather than proving it. At
 same pattern is consistent with, but does not independently prove, the
 gather-cost explanation for narrow weights.
 
-**Exact, not approximate.** Unlike narrow weights there is no tolerance here, and none is needed. A spike is 0 or 1, both exact in `f32`, and both paths decode the bit to a float and multiply — so `spmv_spikes` is bit-identical to `spmv` with the same spikes expanded. It is bit-identical *across backends* too, which the dense SpMV is not: the CPU/GPU gap there comes partly from Metal contracting `a*b + c` into one `fma`, and with a multiplier of exactly 0 or 1 the product is exact, so there is no intermediate rounding for contraction to skip.
+**Exact on the same backend, tolerance-bounded across multi-lane backends.** Unlike narrow weights there is no quantisation error here: a spike is 0 or 1, both exact in `f32`, and both paths decode the bit to a float and multiply — so `spmv_spikes` is bit-identical to dense `spmv` with the same spikes expanded on the same backend. Across backends, CPU and Metal match bit-for-bit only on Metal's 1-lane tier (mean row degree below 12), where both sum in index order and multiplying by 0 or 1 leaves no intermediate rounding for Metal's `fma` contraction to skip; on Metal's 8-lane and 32-lane tiers, rows are folded with a butterfly reduction, so CPU and Metal agree within `tolerance_for_spmv`.
 
 ---
 

@@ -9,9 +9,9 @@
 
 mod common;
 
-use common::{random_csr, random_vec};
+use common::{assert_close, max_abs, max_abs_term, random_csr, random_vec};
 use sparsl::spikes::{pack_spikes, packed_len, spikes_to_f32};
-use sparsl::{available_backends, Backend, Device, Rng, WeightPrecision};
+use sparsl::{available_backends, tolerance_for_spmv, Backend, Csr, Device, Rng, WeightPrecision};
 
 fn devices() -> Vec<Device> {
     available_backends()
@@ -262,6 +262,153 @@ fn every_backend_agrees_with_every_other_exactly() {
             }
         }
     }
+}
+
+/// Build a deterministic CSR with exact mean row degree `target_mean`,
+/// including empty rows, so Metal's tier selection is guaranteed rather than
+/// subject to RNG variance.
+fn csr_with_exact_mean_degree(
+    nrows: usize,
+    ncols: usize,
+    target_mean: usize,
+    rng: &mut Rng,
+) -> Csr {
+    assert!(nrows >= 4, "fixture needs at least 4 rows");
+    assert!(target_mean >= 2, "target_mean must be at least 2");
+
+    // Leave row 0 and a middle row empty so empty-row handling is exercised on
+    // every tier, and compensate on two partner rows so the total nnz is
+    // exactly `nrows * target_mean`.
+    let mid = nrows / 2;
+    let mut adj: Vec<Vec<u32>> = Vec::with_capacity(nrows);
+    for r in 0..nrows {
+        let deg = if r == 0 || r == mid {
+            0
+        } else if r == 1 || r == mid + 1 {
+            target_mean * 2
+        } else {
+            target_mean
+        };
+        let mut row = Vec::with_capacity(deg);
+        for _ in 0..deg {
+            row.push(rng.gen_index(ncols) as u32);
+        }
+        adj.push(row);
+    }
+    let built = Csr::from_adjacency(&adj);
+    let csr = Csr::from_parts(built.row_ptr().to_vec(), built.col().to_vec(), ncols)
+        .expect("fixture CSR must be valid");
+    assert_eq!(csr.nnz() / csr.nrows(), target_mean);
+    assert_eq!(
+        csr.row_ptr()[1] - csr.row_ptr()[0],
+        0,
+        "row 0 must be empty"
+    );
+    assert_eq!(
+        csr.row_ptr()[mid + 1] - csr.row_ptr()[mid],
+        0,
+        "middle row must be empty"
+    );
+    csr
+}
+
+fn assert_multilane_tier_parity(
+    tier_label: &str,
+    nrows: usize,
+    ncols: usize,
+    target_mean: usize,
+    seed: u64,
+) {
+    assert_ne!(
+        ncols % 32,
+        0,
+        "{tier_label}: ncols={ncols} should leave trailing unused bits in the final u32 word"
+    );
+    let mut rng = Rng::new(seed);
+    let csr = csr_with_exact_mean_degree(nrows, ncols, target_mean, &mut rng);
+    let weights = random_vec(csr.nnz(), 1.0, &mut rng);
+
+    // Exercise both (a) a mixed spike vector containing an all-zero u32 word
+    // and (b) an all-silent spike vector.
+    let mut mixed_spikes = random_spikes(ncols, 0.35, &mut rng);
+    if ncols >= 64 {
+        for s in &mut mixed_spikes[32..64] {
+            *s = false;
+        }
+    }
+    let mixed_packed = pack_spikes(&mixed_spikes);
+    assert!(
+        mixed_packed.contains(&0u32),
+        "{tier_label}: mixed spike fixture must contain an all-zero u32 word"
+    );
+    let silent_packed = pack_spikes(&vec![false; ncols]);
+
+    let cpu_ref = Device::cpu_sequential();
+    let ref_op = cpu_ref.prepare(&csr, ncols, &weights).expect("prepare");
+
+    for (case_name, packed) in [
+        ("mixed_with_zero_word", mixed_packed),
+        ("all_silent", silent_packed),
+    ] {
+        let dense = spikes_to_f32(&packed, ncols);
+        let mut ref_out = vec![0.0f32; nrows];
+        ref_op
+            .spmv_spikes(&packed, &mut ref_out)
+            .expect("reference spmv_spikes");
+        let tol = tolerance_for_spmv(
+            ref_op.shape().max_row_nnz(),
+            max_abs_term(&weights, &dense),
+            max_abs(&ref_out),
+        );
+
+        for device in devices() {
+            let op = device.prepare(&csr, ncols, &weights).expect("prepare");
+
+            let mut via_dense = vec![0.0f32; nrows];
+            op.spmv(&dense, &mut via_dense).expect("spmv");
+
+            let mut via_packed = vec![0.0f32; nrows];
+            op.spmv_spikes(&packed, &mut via_packed)
+                .expect("spmv_spikes");
+
+            // Same-backend contract: packed matches dense bit-for-bit.
+            for r in 0..nrows {
+                assert_eq!(
+                    via_packed[r].to_bits(),
+                    via_dense[r].to_bits(),
+                    "{tier_label} ({case_name}) {}: row {r} packed {} vs dense {}",
+                    op.label(),
+                    via_packed[r],
+                    via_dense[r]
+                );
+            }
+
+            // Cross-backend contract: multi-lane Metal kernels fold rows with a
+            // butterfly and agree with CPU within tolerance_for_spmv.
+            assert_close(
+                &via_packed,
+                &ref_out,
+                tol,
+                &format!(
+                    "{tier_label} ({case_name}) {} vs {}",
+                    op.label(),
+                    ref_op.label()
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn eight_lane_tier_is_bit_identical_to_dense_and_within_tolerance_across_backends() {
+    // Mean row degree 16 sits in Metal's 8-lane tier (12 <= mean < 64).
+    assert_multilane_tier_parity("8-lane (mean=16)", 64, 131, 16, 0x8_1A1E);
+}
+
+#[test]
+fn thirty_two_lane_tier_is_bit_identical_to_dense_and_within_tolerance_across_backends() {
+    // Mean row degree 96 sits in Metal's 32-lane simdgroup tier (mean >= 64).
+    assert_multilane_tier_parity("32-lane (mean=96)", 64, 195, 96, 0x32_1A1E);
 }
 
 #[test]
