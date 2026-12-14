@@ -12,14 +12,20 @@ keywords = ["sparse", "spmv", "simd", "metal", "deterministic", "ojas"]
 categories = ["science", "algorithms", "hardware-support"]
 license = "MIT OR Apache-2.0"
 
-# Logo exploration rasters and the generator are design history in git, not
-# cargo-package payload. Mirror tessl's exclude so a future @2048 / concepts
-# tree cannot inflate the .crate the way tessl's did before the denylist.
-exclude = [
-    "assets/concepts/**",
-    "assets/build_logo.py",
-    "assets/png/*@2048.png",
-    ".devmap/**",
+# Explicit allowlist so the published .crate ships only crate sources, build
+# inputs (including src/kernels/spmv.metal), tests, examples, and legal/release
+# docs—excluding .claude/, .github/, AGENTS.md, specs/, scripts/, docs/, and
+# assets/.
+include = [
+    "/Cargo.toml",
+    "/build.rs",
+    "/src/**",
+    "/tests/**",
+    "/examples/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
 ]
 
 
