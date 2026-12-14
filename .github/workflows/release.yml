@@ -15,23 +15,30 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  publish:
     name: verify + publish
     runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Tag matches Cargo.toml version
+        id: version
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
@@ -43,6 +50,7 @@ jobs:
             fi
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Release readiness (version triad + package denylist)
         run: |
@@ -66,24 +74,39 @@ jobs:
             echo "error: CARGO_REGISTRY_TOKEN secret is not set and ${VERSION} is not on crates.io" >&2
             exit 1
           fi
-          if cargo publish --locked 2>&1 | tee /tmp/publish.log; then
+          PUBLISH_LOG="$(mktemp "${RUNNER_TEMP:-/tmp}/publish.XXXXXX")"
+          trap 'rm -f "$PUBLISH_LOG"' EXIT
+          if cargo publish --locked 2>&1 | tee "$PUBLISH_LOG"; then
             exit 0
           fi
-          if grep -Eq 'already uploaded|crate version .* already exists' /tmp/publish.log; then
+          if grep -Eq 'already uploaded|crate version .* already exists' "$PUBLISH_LOG"; then
             echo "version already on crates.io — treating as success"
             exit 0
           fi
           exit 1
 
+  github-release:
+    name: create GitHub Release
+    needs: publish
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Create GitHub Release from CHANGELOG
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.publish.outputs.version }}
         run: |
           set -euo pipefail
           TAG="v${VERSION}"
-          BODY_FILE="$(mktemp)"
-          VERSION="$VERSION" python3 - <<'PY' >"$BODY_FILE"
+          BODY_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/release-notes.XXXXXX")"
+          trap 'rm -f "$BODY_FILE"' EXIT
+          python3 - <<'PY' >"$BODY_FILE"
           import os, pathlib, re, sys
           text = pathlib.Path("CHANGELOG.md").read_text()
           version = os.environ["VERSION"]
