@@ -107,6 +107,8 @@
 //! through `include_str!`, which Cargo does not treat as a rebuild trigger, so
 //! without that line an edited kernel stays stale while the tests report a pass.
 
+#![deny(missing_docs)]
+
 pub mod backend;
 pub mod buffer;
 pub mod half;

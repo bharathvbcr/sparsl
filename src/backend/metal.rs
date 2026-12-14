@@ -603,6 +603,7 @@ struct LinePipelines {
     fused_spikes_indexed: ComputePipelineState,
 }
 
+/// Native Apple Silicon Metal device and compiled compute pipelines for `sparsl`.
 pub struct MetalDevice {
     device: MtlDevice,
     /// Submission queue. Replaced by [`reset_runtime`] after quarantine clears.
