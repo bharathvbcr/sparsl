@@ -47,6 +47,76 @@ pub(crate) mod metal;
 
 pub mod cuda;
 
+/// Benchmark-only Metal `RowKernel` lane-width selector.
+///
+/// Exposed only when the non-default `bench-hooks` feature is enabled so
+/// `examples/lane_sweep.rs` can force an explicit lane tier and verify
+/// dispatch-tier parity without altering default production routing.
+#[cfg(feature = "bench-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalRowKernel {
+    /// One thread per row (`l1`).
+    Scalar,
+    /// Eight lanes per row (`l8`).
+    Vec8,
+    /// Thirty-two lanes (one simdgroup) per row (`l32`).
+    Simd,
+}
+
+#[cfg(feature = "bench-hooks")]
+impl MetalRowKernel {
+    /// All three production Metal lane tiers in ascending width order.
+    pub const ALL: [Self; 3] = [Self::Scalar, Self::Vec8, Self::Simd];
+
+    /// Human-readable tier label for benchmark tables.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Scalar => "1 lane (Scalar)",
+            Self::Vec8 => "8 lanes (Vec8)",
+            Self::Simd => "32 lanes (Simd)",
+        }
+    }
+
+    /// Lane count per line for this tier.
+    pub const fn lanes(self) -> usize {
+        match self {
+            Self::Scalar => 1,
+            Self::Vec8 => 8,
+            Self::Simd => 32,
+        }
+    }
+}
+
+/// Benchmark-only Metal completion wait strategy selector.
+///
+/// Exposed only when the non-default `bench-hooks` feature is enabled so
+/// `examples/wait_strategy_ab.rs` can compare `MTLSharedEvent` completion
+/// waits against doubling-sleep polling under identical timeout and
+/// quarantine semantics.
+#[cfg(feature = "bench-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalWaitStrategy {
+    /// Production path: 100 us spin followed by `MTLSharedEvent`
+    /// `waitUntilSignaledValue:timeoutMS:`.
+    SharedEvent,
+    /// Historical baseline: 100 us spin followed by 10 us..=1 ms
+    /// doubling-sleep polling.
+    DoublingSleepPoll,
+}
+
+#[cfg(feature = "bench-hooks")]
+impl MetalWaitStrategy {
+    /// Human-readable strategy label for benchmark tables.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SharedEvent => "MTLSharedEvent",
+            Self::DoublingSleepPoll => "DoublingSleepPoll",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Backend identity and availability
 // ---------------------------------------------------------------------------
@@ -2103,6 +2173,88 @@ impl SparseOp {
         match &self.resident {
             OpResident::Metal(op) => op.is_hybrid_forward(),
             _ => false,
+        }
+    }
+
+    /// Benchmark-only: return the production Metal `RowKernel` tier selected
+    /// for this operator at `prepare` time.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_row_kernel(&self) -> Result<MetalRowKernel, OpError> {
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => Ok(op.bench_row_kernel()),
+            OpResident::Cpu { .. } => Err(OpError::Backend {
+                reason: "bench_metal_row_kernel requires a Metal SparseOp",
+            }),
+        }
+    }
+
+    /// Benchmark-only: encode `dispatches` back-to-back f32 SpMV calls on
+    /// Metal using an explicit `RowKernel` tier, returning the tier that
+    /// actually executed.
+    ///
+    /// Fails closed on CPU operators, zero dispatches, or invalid lengths.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_spmv_with_kernel(
+        &self,
+        kernel: MetalRowKernel,
+        dispatches: usize,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<MetalRowKernel, OpError> {
+        if dispatches == 0 {
+            return Err(OpError::Backend {
+                reason: "bench_metal_spmv_with_kernel requires dispatches >= 1",
+            });
+        }
+        require_min_len("x", x.len(), self.shape.ncols())?;
+        require_len("y", y.len(), self.shape.nrows())?;
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => {
+                if self.shape.nrows() == 0 {
+                    return Ok(kernel);
+                }
+                op.bench_spmv_with_kernel(kernel, dispatches, x, y)
+            }
+            OpResident::Cpu { .. } => {
+                let _ = (kernel, dispatches);
+                Err(OpError::Backend {
+                    reason: "bench_metal_spmv_with_kernel requires a Metal SparseOp",
+                })
+            }
+        }
+    }
+
+    /// Benchmark-only: execute `y += A * x` on Metal using an explicit
+    /// completion wait strategy under identical timeout and quarantine
+    /// semantics.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_spmv_with_wait_strategy(
+        &self,
+        strategy: MetalWaitStrategy,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<(), OpError> {
+        require_min_len("x", x.len(), self.shape.ncols())?;
+        require_len("y", y.len(), self.shape.nrows())?;
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => {
+                if self.shape.nrows() == 0 {
+                    return Ok(());
+                }
+                op.bench_spmv_with_wait_strategy(strategy, x, y)
+            }
+            OpResident::Cpu { .. } => {
+                let _ = strategy;
+                Err(OpError::Backend {
+                    reason: "bench_metal_spmv_with_wait_strategy requires a Metal SparseOp",
+                })
+            }
         }
     }
 }

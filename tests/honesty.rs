@@ -292,3 +292,87 @@ impl ToBits for [f32] {
         self.iter().map(|v| v.to_bits()).collect()
     }
 }
+
+#[cfg(feature = "bench-hooks")]
+#[test]
+fn bench_hooks_fail_closed_on_cpu_and_zero_dispatches() {
+    use sparsl::backend::{MetalRowKernel, MetalWaitStrategy};
+
+    let mut rng = Rng::new(0xBEEF_0001);
+    let csr = random_csr(8, 8, 4, &mut rng);
+    let weights = random_vec(csr.nnz(), 1.0, &mut rng);
+    let x = random_vec(8, 1.0, &mut rng);
+    let mut y = vec![0.0f32; 8];
+    let op = Device::cpu_sequential()
+        .prepare(&csr, 8, &weights)
+        .expect("prepare");
+
+    assert!(op.bench_metal_row_kernel().is_err());
+    assert!(op
+        .bench_metal_spmv_with_kernel(MetalRowKernel::Scalar, 0, &x, &mut y)
+        .is_err());
+    assert!(op
+        .bench_metal_spmv_with_kernel(MetalRowKernel::Vec8, 1, &x, &mut y)
+        .is_err());
+    assert!(op
+        .bench_metal_spmv_with_wait_strategy(MetalWaitStrategy::SharedEvent, &x, &mut y)
+        .is_err());
+    assert!(op
+        .bench_metal_spmv_with_wait_strategy(MetalWaitStrategy::DoublingSleepPoll, &x, &mut y)
+        .is_err());
+}
+
+#[cfg(all(target_os = "macos", feature = "metal", feature = "bench-hooks"))]
+#[test]
+fn metal_bench_hooks_verify_tier_parity_and_wait_strategy_bit_identity() {
+    use sparsl::backend::{MetalRowKernel, MetalWaitStrategy};
+    use sparsl::tolerance_for_spmv;
+
+    let metal = Device::try_new(Backend::Metal).expect("Metal available on macOS CI");
+    let cpu = Device::cpu_sequential();
+
+    let mut rng = Rng::new(0xBEEF_0002);
+    let csr = random_csr(64, 64, 16, &mut rng);
+    let weights = random_vec(csr.nnz(), 1.0, &mut rng);
+    let x = random_vec(64, 1.0, &mut rng);
+    let initial = random_vec(64, 1.0, &mut rng);
+
+    let op_cpu = cpu.prepare(&csr, 64, &weights).expect("cpu prepare");
+    let op_gpu = metal.prepare(&csr, 64, &weights).expect("metal prepare");
+
+    let mut expected = initial.clone();
+    op_cpu.spmv(&x, &mut expected).expect("cpu spmv");
+    let max_row = csr
+        .row_ptr()
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as usize)
+        .max()
+        .unwrap_or(0);
+    let tol = tolerance_for_spmv(max_row, 1.0, 64.0);
+
+    // Every forced lane tier must report itself as executed and match within tolerance.
+    for tier in MetalRowKernel::ALL {
+        let mut y = initial.clone();
+        let executed = op_gpu
+            .bench_metal_spmv_with_kernel(tier, 1, &x, &mut y)
+            .expect("metal bench spmv");
+        assert_eq!(executed, tier);
+        for (idx, (&got, &want)) in y.iter().zip(&expected).enumerate() {
+            assert!(
+                (got - want).abs() <= tol,
+                "tier {tier:?} mismatch at {idx}: got {got}, want {want}, tol {tol}"
+            );
+        }
+    }
+
+    // Both completion wait strategies must produce bit-identical results on Metal.
+    let mut y_event = initial.clone();
+    op_gpu
+        .bench_metal_spmv_with_wait_strategy(MetalWaitStrategy::SharedEvent, &x, &mut y_event)
+        .expect("event wait");
+    let mut y_poll = initial;
+    op_gpu
+        .bench_metal_spmv_with_wait_strategy(MetalWaitStrategy::DoublingSleepPoll, &x, &mut y_poll)
+        .expect("sleep poll");
+    assert_eq!(y_event.to_bits_vec(), y_poll.to_bits_vec());
+}
