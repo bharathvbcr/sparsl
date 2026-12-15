@@ -21,20 +21,44 @@ pub enum CsrError {
     /// `row_ptr` must contain at least one entry (`[0]` for an empty graph).
     EmptyRowPtr,
     /// `row_ptr[0]` must be `0`.
-    NonZeroStart { start: u32 },
+    NonZeroStart {
+        /// Observed non-zero value of `row_ptr[0]`.
+        start: u32,
+    },
     /// `row_ptr` must be monotonically non-decreasing.
-    NotMonotonic { index: usize },
+    NotMonotonic {
+        /// Index `i` where `row_ptr[i] < row_ptr[i - 1]`.
+        index: usize,
+    },
     /// `row_ptr[last]` must equal `col.len()`.
-    NnzMismatch { row_ptr_end: u32, col_len: usize },
+    NnzMismatch {
+        /// Final entry of `row_ptr` (declared non-zero count).
+        row_ptr_end: u32,
+        /// Actual length of the `col` index array.
+        col_len: usize,
+    },
     /// A stored column index is at or past the declared column count.
-    ColumnOutOfRange { col: u32, ncols: usize },
+    ColumnOutOfRange {
+        /// Invalid column index value.
+        col: u32,
+        /// Declared number of columns in the sparse matrix.
+        ncols: usize,
+    },
     /// Column indices within a row must be non-decreasing.
     ///
     /// Duplicates are allowed (multi-edges / separate synapses). A decrease
     /// at `edge` inside `row` is rejected so GPU gathers see coalesced order.
-    RowUnsorted { row: usize, edge: usize },
+    RowUnsorted {
+        /// Row index containing the out-of-order column indices.
+        row: usize,
+        /// Edge index where `col[edge] < col[edge - 1]`.
+        edge: usize,
+    },
     /// A CSC build step overflowed a `u32` degree, column pointer, or edge id.
-    OffsetOverflow { what: &'static str },
+    OffsetOverflow {
+        /// Name of the CSC counter or offset that overflowed `u32`.
+        what: &'static str,
+    },
 }
 
 impl core::fmt::Display for CsrError {

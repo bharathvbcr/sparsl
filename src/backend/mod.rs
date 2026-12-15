@@ -140,7 +140,9 @@ impl fmt::Display for Backend {
 /// Returned instead of silently falling back to a different substrate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendUnavailable {
+    /// The backend substrate requested by the caller.
     pub requested: Backend,
+    /// Static diagnostic explaining why the requested backend cannot execute.
     pub reason: &'static str,
 }
 
@@ -162,7 +164,10 @@ impl std::error::Error for BackendUnavailable {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetalResetError {
     /// At least one submission is still holding an admission permit.
-    ActiveAdmissions { count: usize },
+    ActiveAdmissions {
+        /// Number of in-flight Metal submissions still holding an admission permit.
+        count: usize,
+    },
     /// A previously timed-out command buffer has not reached a terminal status.
     NonTerminalCommand,
     /// Opening or rebuilding Metal failed.
@@ -225,7 +230,10 @@ pub enum LifParamsError {
     /// `decay` silently turns every membrane into NaN, every `v >= theta`
     /// comparison false, and the network into one that never spikes again —
     /// which looks like a modelling result rather than a bad input.
-    NotFinite { field: &'static str },
+    NotFinite {
+        /// Name of the LIF parameter (`"decay"`, `"v_reset"`, or `"delta_theta"`) that was NaN or infinite.
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for LifParamsError {
@@ -257,12 +265,15 @@ impl LifParams {
         })
     }
 
+    /// Membrane decay factor multiplied into `v` at each step.
     pub const fn decay(self) -> f32 {
         self.decay
     }
+    /// Membrane reset potential applied after a spike (`v >= theta`).
     pub const fn v_reset(self) -> f32 {
         self.v_reset
     }
+    /// Threshold increment added to `theta` after a spike.
     pub const fn delta_theta(self) -> f32 {
         self.delta_theta
     }
@@ -278,30 +289,74 @@ pub enum SparsePlanError {
     /// `row_ptr` was empty. A zero-row graph still needs `row_ptr == [0]`.
     EmptyRowPtr,
     /// `row_ptr[0]` was not `0`.
-    NonZeroStart { start: u32 },
+    NonZeroStart {
+        /// Observed non-zero value of `row_ptr[0]`.
+        start: u32,
+    },
     /// `row_ptr` decreased, so some row had negative length.
-    NotMonotonic { index: usize },
+    NotMonotonic {
+        /// Index `i` where `row_ptr[i] < row_ptr[i - 1]`.
+        index: usize,
+    },
     /// `row_ptr.last()` disagreed with `col.len()`.
-    NnzMismatch { row_ptr_end: u32, col_len: usize },
+    NnzMismatch {
+        /// Final entry of `row_ptr` (declared non-zero count).
+        row_ptr_end: u32,
+        /// Actual length of the `col` index array.
+        col_len: usize,
+    },
     /// A stored column index was `>= ncols`.
     ///
     /// On CPU this would be a bounds panic. On GPU it is an out-of-bounds read
     /// of arbitrary device memory, which is why it is rejected before upload
     /// rather than checked per non-zero inside the kernel.
-    ColumnOutOfRange { edge: usize, col: u32, ncols: usize },
+    ColumnOutOfRange {
+        /// Edge index in `col` where the out-of-range column occurred.
+        edge: usize,
+        /// Invalid column index value.
+        col: u32,
+        /// Declared number of columns in the sparse matrix.
+        ncols: usize,
+    },
     /// Column indices within a row decreased (duplicates are allowed).
-    RowUnsorted { row: usize, edge: usize },
+    RowUnsorted {
+        /// Row index containing the out-of-order column indices.
+        row: usize,
+        /// Edge index where `col[edge] < col[edge - 1]`.
+        edge: usize,
+    },
     /// The CSR's stored column count disagreed with the `ncols` passed to prepare.
-    NcolsMismatch { stored: usize, declared: usize },
+    NcolsMismatch {
+        /// Column count stored inside the CSR structure.
+        stored: usize,
+        /// Column count passed to `prepare`.
+        declared: usize,
+    },
     /// The shape does not fit the `u32` indices the GPU kernels use.
-    TooLarge { what: &'static str, value: usize },
+    TooLarge {
+        /// Name of the dimension or count that exceeded the `u32` limit.
+        what: &'static str,
+        /// Offending size value.
+        value: usize,
+    },
     /// `weights` did not have one entry per stored non-zero.
-    WeightsLen { expected: usize, got: usize },
+    WeightsLen {
+        /// Expected weight count (`nnz`).
+        expected: usize,
+        /// Actual length of the caller-provided `weights` slice.
+        got: usize,
+    },
     /// The device rejected an allocation.
-    Allocation { what: &'static str },
+    Allocation {
+        /// Name of the buffer whose device allocation failed.
+        what: &'static str,
+    },
     /// The selected substrate became unavailable after the device handle was
     /// created, so preparing resident state would be unsafe or misleading.
-    Backend { reason: &'static str },
+    Backend {
+        /// Static diagnostic describing why the backend refused preparation.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for SparsePlanError {
@@ -357,28 +412,40 @@ impl std::error::Error for SparsePlanError {}
 pub enum OpError {
     /// A slice length did not match the prepared shape.
     Length {
+        /// Name of the mismatched operand slice.
         what: &'static str,
+        /// Exact length required by the prepared shape.
         expected: usize,
+        /// Actual length supplied by the caller.
         got: usize,
     },
     /// A slice was shorter than the minimum the shape requires.
     TooShort {
+        /// Name of the undersized operand slice.
         what: &'static str,
+        /// Minimum length required by the operation.
         min: usize,
+        /// Actual length supplied by the caller.
         got: usize,
     },
     /// Deriving an operand length from caller-controlled dimensions overflowed
     /// `usize` before any buffer was read or mutated.
     SizeOverflow {
+        /// Name of the derived length computation that overflowed.
         what: &'static str,
+        /// Left-hand factor of the overflowing multiplication.
         lhs: usize,
+        /// Right-hand factor of the overflowing multiplication.
         rhs: usize,
     },
     /// [`SparseOp::spmv_t`] on an operator built without a reverse index.
     TransposeNotPrepared,
     /// The substrate refused the work and said why. Distinct from the length
     /// errors above: those are caller mistakes, this is the device declining.
-    Backend { reason: &'static str },
+    Backend {
+        /// Static diagnostic describing why the backend declined the call.
+        reason: &'static str,
+    },
     /// Work was submitted but the device reported a terminal failure or did
     /// not reach a terminal state before the backend's bounded deadline.
     ///
@@ -386,7 +453,9 @@ pub enum OpError {
     /// succeeded, but reading the output would otherwise turn a failed or
     /// indefinitely stalled command buffer into a plausible successful result.
     Execution {
+        /// Name of the operation whose device execution failed or timed out.
         operation: &'static str,
+        /// Runtime error message or status detail from the device driver.
         detail: String,
     },
 }
@@ -1380,6 +1449,7 @@ impl SparseOp {
         self.device.backend.label()
     }
 
+    /// Validated matrix dimensions (`nrows`, `ncols`, `nnz`) of this prepared operator.
     pub const fn shape(&self) -> SparseShape {
         self.shape
     }
