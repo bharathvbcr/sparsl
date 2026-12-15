@@ -64,6 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-features --all-targets -- -D warnings
       - name: Docs build clean (linux, no metal feature)
         # Three public doc comments linked private items; one named
         # `SparseOp::prepare`, which exists but is crate-private — the public
@@ -101,6 +102,7 @@ jobs:
       - name: Report which device this runner has
         run: cargo run --release --features metal --example readme
       - run: cargo clippy --features metal --all-targets -- -D warnings
+      - run: cargo clippy --features metal,bench-hooks,accelerate --all-targets -- -D warnings
       - name: Docs build clean (with the metal feature)
         # `[package.metadata.docs.rs]` renders this crate for
         # aarch64-apple-darwin with `metal` on, so that configuration is the one
@@ -112,7 +114,7 @@ jobs:
       - name: Full suite with Metal
         # Serialize GPU work and keep Apple's shader validator fail-closed. The
         # same configuration is used by the local 4,096-case qualification run.
-        run: cargo test --features metal --release --all-targets -- --test-threads=1
+        run: cargo test --features metal,bench-hooks,accelerate --release --all-targets -- --test-threads=1
         env:
           MTL_SHADER_VALIDATION: "1"
           MTL_SHADER_VALIDATION_REPORT_TO_STDERR: "1"
@@ -151,6 +153,10 @@ jobs:
           cargo run --locked --release --features metal --example spike_crossover
           cargo run --locked --release --features metal --example scan_crossover
           cargo run --locked --release --features metal --example batch_crossover
+          cargo run --locked --release --features metal,bench-hooks --example lane_sweep
+          cargo run --locked --release --features metal,accelerate --example dense_crossover
+          cargo run --locked --release --features metal --example resident_vs_upload
+          cargo run --locked --release --features metal,bench-hooks --example wait_strategy_ab
 
   # ---------------------------------------------------------------------------
   # Unverified, `rust-version` is just a string in a manifest, so this builds
