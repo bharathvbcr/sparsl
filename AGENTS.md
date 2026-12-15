@@ -6,7 +6,7 @@ Guidance for coding agents (and people) changing `sparsl`.
 
 `sparsl` is the **dedicated Sparse Computing extension of [ojas](https://github.com/bharathvbcr/ojas)**, serving as the sparse counterpart to [tessl](https://github.com/bharathvbcr/tessl) (dense Metal 4 acceleration).
 
-It provides deterministic sparse matrix representations (CSR, CSC), sparse linear algebra (SpMV), chunked prefix scans over affine maps, and event-driven simulation. In neural graph execution, sparsl provides sparse gradient masking, dynamic sparse recompute maps, and event gating (`st-gate`).
+It provides deterministic sparse matrix representations (CSR, CSC), sparse linear algebra (SpMV, transposed SpMV, batched SpMM), bitpacked spike products, narrow (`f16`/`bf16`) weight storage, chunked prefix scans over affine maps, and fused LIF event-driven simulation. See `cargo doc --no-deps` (`src/lib.rs` module summaries) and the checked-in examples (`scan_crossover`, `spike_crossover`, `narrow_crossover`, `crossover`, `batch_crossover`, `readme`).
 
 ## Invariants a change must keep
 
