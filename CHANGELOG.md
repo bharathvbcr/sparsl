@@ -32,6 +32,29 @@ management (`release-please`) and support for `-dev` pre-release versions on
   `main` may carry `X.Y.Z-dev`; release mode (`--release` or a tag ref) requires exact `x.y.z`
   parity and the release workflow refuses to publish a `-dev` version.
 
+- **Benchmark harnesses (`examples/lane_sweep.rs`, `dense_crossover.rs`, `resident_vs_upload.rs`,
+  `wait_strategy_ab.rs`).** Paired, order-balanced A/B runs with parity preflight and a
+  max/min-spread noise flag. Two non-default features gate them: `bench-hooks` exposes hidden
+  `SparseOp::bench_metal_*` entry points (Metal `RowKernel` tier and completion wait strategy),
+  and `accelerate` builds Apple Accelerate `cblas_sgemv`/`cblas_sgemm` baselines into
+  `dense_crossover`. The README's retained 2026-09-04 timings are now labelled historical and
+  name the harness that would confirm or refute each one.
+
+- **Workflow guard test (`tests/ci_workflow_gates.rs`).** Every workflow job must run on an
+  explicit GitHub-hosted label or carry the `metal-bench` guard, which now also skips pull
+  requests from forks; `ci.yml` must declare exactly one top-level `permissions: contents: read`.
+
+- **Generated README sections (`scripts/sync_docs.py`).** The module map and examples list are
+  generated from `src/lib.rs` and `examples/*.rs`; `--check` runs in CI and also rejects the
+  removed `st-gate` / gradient-mask / recompute-map claims.
+
+- **Dependency and supply-chain configuration.** `deny.toml` (the shared cargo-deny baseline, for
+  local `cargo deny check`), `renovate.json`, and `.github/dependabot.yml` for action pins.
+
+- **Historical GitHub Release backfill (`scripts/backfill_github_releases.sh`,
+  `.github/workflows/backfill-releases.yml`).** Manual, dry-run by default; creates missing
+  Releases for `v0.1.0`..`v0.2.1` from this changelog without re-tagging.
+
 ### Changed
 
 - **Clarified the `spmv_spikes` cross-backend accuracy contract in documentation and tests.**
@@ -61,6 +84,14 @@ management (`release-please`) and support for `-dev` pre-release versions on
   single-sourced so they cannot silently drift apart.
 
 - **Enforced `#![deny(missing_docs)]` in `src/lib.rs`** and documented all remaining public items.
+
+- **The published crate is an allowlist (`Cargo.toml` `include`).** Only `src/`, `tests/`,
+  `examples/`, `build.rs`, the README, this changelog and the licences ship; `.github/`,
+  `docs/`, `specs/`, `scripts/` and `assets/` no longer do.
+
+- **CI and release workflows hardened.** Actions are pinned by commit SHA with
+  `persist-credentials: false`, `ci.yml` runs with `contents: read`, and the release workflow
+  splits crates.io publishing (`contents: read`) from GitHub Release creation (`contents: write`).
 
 ## [0.3.0] — 2026-09-18
 
