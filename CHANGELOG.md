@@ -8,6 +8,16 @@ All notable changes to `sparsl` are recorded here. The format follows
 
 ### Changed
 
+- **Clarified the `spmv_spikes` cross-backend accuracy contract in documentation and tests.**
+  The `0.1.0` entry for bitpacked spike vectors stated without qualification that `spmv_spikes` is
+  bit-identical across backends; as noted in the `0.3.0` Metal line-parallel kernels entry, that
+  held only while all tested shapes stayed on Metal's 1-lane tier (mean row degree below 12). On
+  Metal's 8-lane and 32-lane tiers, rows are reduced with a `simd_shuffle_xor` butterfly that
+  reassociates sums relative to the CPU. The contract is bit-identity between `spmv_spikes` and
+  dense `spmv` on the **same** backend, bit-identity across CPU and Metal on the 1-lane tier, and
+  `tolerance_for_spmv` agreement across backends on multi-lane shapes. Historical changelog entries
+  are left intact.
+
 - **`rust-version` raised from 1.82 to 1.100 (owner decision, 2026-11-12), overriding the 1.82 floor
   policy recorded below.** The floor was a deliberate choice measured on 2026-11-01; it is now
   superseded, not wrong for the releases that carried it. The `msrv` CI job reads the number from

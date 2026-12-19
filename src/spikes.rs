@@ -14,18 +14,20 @@
 //!
 //! Unlike [`crate::half`], this loses nothing. A spike is 0 or 1, both exactly
 //! representable in `f32`, and `w * 0.0` and `w * 1.0` are exact. The kernels
-//! multiply by a decoded `0.0`/`1.0` rather than branching on the bit, so the
-//! arithmetic performed is *identical* to the dense path — same operations,
-//! same order, same roundings. There is no `tolerance_for_spmv_spikes` because
-//! there is nothing for it to bound.
+//! multiply by a decoded `0.0`/`1.0` rather than branching on the bit, so on
+//! the same backend the arithmetic performed is *identical* to the dense path —
+//! same operations, same order, same roundings. Same-backend packed and dense
+//! calls therefore match *bit for bit*, and there is no separate
+//! `tolerance_for_spmv_spikes`.
 //!
-//! It goes further than that, and the reason is worth stating. Every other
-//! cross-backend comparison in this crate needs a tolerance partly because
-//! Metal contracts `a * b + c` into a single `fma`, rounding once where the CPU
-//! rounds twice — see `tests/fma_contraction.rs`. That difference cannot arise
-//! here: with the multiplier exactly 0 or 1 the product is exact, so there is
-//! no intermediate rounding for contraction to skip. CPU and GPU spike SpMV
-//! agree *bit for bit*, which the dense one does not.
+//! Across backends, CPU and Metal match bit for bit only on Metal's 1-lane tier
+//! (mean row degree below 12), where Metal sums in index order just as the CPU
+//! arms do and multiplying by exact 0 or 1 leaves no intermediate rounding for
+//! Metal's `fma` contraction to skip (see `tests/fma_contraction.rs`). On
+//! Metal's 8-lane and 32-lane tiers, rows are folded with a butterfly
+//! reduction, which reassociates floating-point sums; cross-backend comparisons
+//! on those shapes therefore use [`crate::tolerance_for_spmv`], just like dense
+//! SpMV.
 //!
 //! # Layout
 //!
