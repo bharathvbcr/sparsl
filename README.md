@@ -108,7 +108,7 @@ Within the broader neural and scientific computing ecosystem:
 4. **Clean Separation of Concerns:** Downstream event-driven simulations can import `sparsl` directly without dragging in dense autograd, optimizer matrices, or large model runtime graphs.
 
 <!-- BEGIN GENERATED: examples-list -->
-Checked-in examples (`examples/*.rs`): `batch_crossover`, `crossover`, `narrow_crossover`, `readme`, `scan_crossover`, `spike_crossover`.
+Checked-in examples (`examples/*.rs`): `batch_crossover`, `crossover`, `dense_crossover`, `lane_sweep`, `narrow_crossover`, `readme`, `resident_vs_upload`, `scan_crossover`, `spike_crossover`, `wait_strategy_ab`.
 <!-- END GENERATED: examples-list -->
 
 ---
