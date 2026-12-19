@@ -1,5 +1,6 @@
 # Canonical cargo-deny baseline policy synced with bharathvbcr/ojas ci/deny-baseline.toml
-# for local offline `cargo deny check`. CI runs the shared reusable-cargo-deny.yml workflow.
+# for local offline `cargo deny check`. No CI job runs it yet: a reusable-workflow (`uses:`)
+# job is not provably GitHub-hosted, so tests/ci_workflow_gates.rs rejects it.
 
 [graph]
 all-features = true

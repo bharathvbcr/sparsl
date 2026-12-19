@@ -291,31 +291,3 @@ jobs:
               cargo test --features metal --release --all-targets -- --test-threads=1
             echo "::endgroup::"
           done
-
-  rustdoc:
-    name: rustdoc (-D warnings, linux)
-    if: ${{ github.event_name != 'schedule' }}
-    uses: bharathvbcr/ojas/.github/workflows/reusable-rustdoc.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
-    with:
-      runs-on: '["ubuntu-24.04"]'
-      timeout-minutes: 20
-      doc-args-list: '--locked'
-
-  rustdoc-metal:
-    name: rustdoc (-D warnings, macos + metal)
-    if: ${{ github.event_name != 'schedule' }}
-    uses: bharathvbcr/ojas/.github/workflows/reusable-rustdoc.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
-    with:
-      runs-on: '["macos-26"]'
-      timeout-minutes: 20
-      doc-args-list: '--locked --features metal'
-
-  deny:
-    name: cargo-deny (licenses, advisories, bans, sources)
-    if: ${{ github.event_name != 'schedule' }}
-    uses: bharathvbcr/ojas/.github/workflows/reusable-cargo-deny.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
-    with:
-      runs-on: '["ubuntu-24.04"]'
-      timeout-minutes: 15
-      manifest-paths: Cargo.toml
-      policy-ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
