@@ -141,39 +141,3 @@ jobs:
           else
             gh release create "$TAG" --title "sparsl ${VERSION}" --notes-file "$BODY_FILE"
           fi
-
-      - name: Advance main to next -dev pre-release version
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
-        run: |
-          set -euo pipefail
-          IFS='.' read -r major minor patch <<< "$VERSION"
-          NEXT_DEV="${major}.${minor}.$((patch + 1))-dev"
-          git fetch origin main
-          git checkout -B main origin/main
-          CURRENT="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [[ "$CURRENT" != "$VERSION" ]]; then
-            echo "main is already at '$CURRENT' (expected '$VERSION'); skipping -dev advance"
-            exit 0
-          fi
-          VERSION="$VERSION" NEXT_DEV="$NEXT_DEV" python3 - <<'PY'
-          import os, pathlib, re
-          ver = os.environ["VERSION"]
-          nxt = os.environ["NEXT_DEV"]
-          p = pathlib.Path("Cargo.toml")
-          p.write_text(p.read_text().replace(f'version = "{ver}"', f'version = "{nxt}"', 1))
-          lock = pathlib.Path("Cargo.lock")
-          if lock.exists():
-              text = lock.read_text()
-              text = re.sub(
-                  r'(name = "sparsl"\nversion = ")' + re.escape(ver) + r'"',
-                  r'\g<1>' + nxt + '"',
-                  text,
-                  count=1,
-              )
-              lock.write_text(text)
-          PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
-          git commit -m "chore(release): advance main to ${NEXT_DEV}"
-          git push origin main

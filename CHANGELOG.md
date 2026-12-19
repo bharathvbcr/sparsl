@@ -10,8 +10,8 @@ All notable changes to `sparsl` are recorded here. The format follows
 
 Toolchain floor release. The minor version moves because `rust-version` moved
 from `1.82` to `1.100` (owner decision, 2026-11-12). Automated release
-management (`release-please`) and `-dev` pre-release versions on `main` are
-added for subsequent releases.
+management (`release-please`) and support for `-dev` pre-release versions on
+`main` are added for subsequent releases.
 
 ### Added
 
