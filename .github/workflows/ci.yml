@@ -123,6 +123,18 @@ jobs:
       - name: Full suite with Metal
         # Serialize GPU work and keep Apple's shader validator fail-closed. The
         # same configuration is used by the local 4,096-case qualification run.
+        # This is the feature set users build, so it is tested on its own: the
+        # benchmark-only features below must not be the only configuration that
+        # runs the suite.
+        run: cargo test --features metal --release --all-targets -- --test-threads=1
+        env:
+          MTL_SHADER_VALIDATION: "1"
+          MTL_SHADER_VALIDATION_REPORT_TO_STDERR: "1"
+          MTL_SHADER_VALIDATION_ABORT_ON_FAULT: "1"
+
+      - name: Full suite with Metal and the benchmark-only features
+        # `bench-hooks` adds the hidden RowKernel / wait-strategy entry points
+        # and their tests; `accelerate` builds the dense_crossover baselines.
         run: cargo test --features metal,bench-hooks,accelerate --release --all-targets -- --test-threads=1
         env:
           MTL_SHADER_VALIDATION: "1"
