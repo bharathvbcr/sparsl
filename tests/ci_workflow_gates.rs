@@ -389,6 +389,20 @@ fn ci_workflow_sets_read_only_permissions() {
     let files = workflow_files();
     let text = &files.iter().find(|(n, _)| n == "ci.yml").expect("ci.yml").1;
     let lines: Vec<&str> = text.lines().collect();
+    // A duplicate top-level key is invalid YAML, and `find_mapping_block` reads
+    // only the first one, so a second `permissions:` block would go unchecked.
+    let top_level_permissions = lines
+        .iter()
+        .filter(|l| {
+            indent(l) == 0
+                && !is_blank_or_comment(l)
+                && matches!(split_key(l), Some((k, _)) if k == "permissions")
+        })
+        .count();
+    assert_eq!(
+        top_level_permissions, 1,
+        "ci.yml must declare exactly one top-level `permissions` block"
+    );
     let perm_block = find_mapping_block(&lines, 0, "permissions")
         .expect("ci.yml must define top-level permissions");
     let perm_indent = perm_block

@@ -15,9 +15,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-permissions:
-  contents: read
-
 # A newer interactive branch run supersedes its predecessor. Scheduled soaks
 # use a separate group and are never cancelled by a push or by another event.
 concurrency:
