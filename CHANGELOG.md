@@ -60,6 +60,8 @@ management (`release-please`) and support for `-dev` pre-release versions on
   1.100). Reading `rust-version` from `Cargo.toml` keeps the manifest and CI
   single-sourced so they cannot silently drift apart.
 
+- **Enforced `#![deny(missing_docs)]` in `src/lib.rs`** and documented all remaining public items.
+
 ## [0.3.0] — 2026-09-18
 
 Breaking CSR shape honesty: stored column count, sorted rows, and overflow-safe
