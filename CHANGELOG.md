@@ -48,8 +48,9 @@ management (`release-please`) and support for `-dev` pre-release versions on
   generated from `src/lib.rs` and `examples/*.rs`; `--check` runs in CI and also rejects the
   removed `st-gate` / gradient-mask / recompute-map claims.
 
-- **Dependency and supply-chain configuration.** `deny.toml` (the shared cargo-deny baseline, for
-  local `cargo deny check`), `renovate.json`, and `.github/dependabot.yml` for action pins.
+- **Dependency and supply-chain configuration.** `deny.toml` (the shared cargo-deny baseline),
+  checked by a new `cargo-deny` CI job on a GitHub-hosted runner and by `scripts/ci_local.sh`;
+  `renovate.json`; and `.github/dependabot.yml` for action pins.
 
 - **Historical GitHub Release backfill (`scripts/backfill_github_releases.sh`,
   `.github/workflows/backfill-releases.yml`).** Manual, dry-run by default; creates missing

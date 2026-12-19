@@ -15,6 +15,14 @@ cargo clippy --all-features --all-targets -- -D warnings
 echo "==> generated docs are up to date"
 python3 scripts/sync_docs.py --check
 
+echo "==> cargo-deny (licenses, advisories, bans, sources)"
+if ! command -v cargo-deny >/dev/null 2>&1; then
+  echo "error: cargo-deny is not installed; CI runs it." >&2
+  echo "  install: cargo install cargo-deny --version 0.20.2 --locked" >&2
+  exit 1
+fi
+cargo deny --manifest-path Cargo.toml --config deny.toml check
+
 echo "==> semver gate version-comparison cases"
 ./scripts/test_check_semver_drift.sh
 

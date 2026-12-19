@@ -375,7 +375,7 @@ fn the_real_ci_workflow_guards_metal_bench_and_hosts_the_rest() {
         metal_bench.guarded && !metal_bench.hosted,
         "{metal_bench:?}"
     );
-    for id in ["test", "lint", "metal", "msrv", "soak"] {
+    for id in ["test", "lint", "deny", "metal", "msrv", "soak"] {
         let j = jobs
             .iter()
             .find(|j| j.id == id)
