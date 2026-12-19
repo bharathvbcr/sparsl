@@ -200,6 +200,26 @@ jobs:
       - run: cargo check --locked --all-features --all-targets
 
   # ---------------------------------------------------------------------------
+  # SemVer and toolchain-floor drift gate. Compares HEAD against the latest v*
+  # tag and blocks unversioned breaking Rust API or rust-version changes while
+  # Cargo.toml still equals the published tag.
+  # ---------------------------------------------------------------------------
+  semver-gate:
+    name: SemVer & floor drift gate
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-semver-checks
+        run: cargo install cargo-semver-checks --locked --version 0.52.0
+      - name: Check SemVer and rust-version drift against latest v* tag
+        run: ./scripts/check_semver_drift.sh
+
+  # ---------------------------------------------------------------------------
   # Soak. Scheduled and manual only — too slow for every push.
   #
   # The per-push multi-operation fuzz runs 48 generated cases so it stays fast,
