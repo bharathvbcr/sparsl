@@ -24,9 +24,9 @@ management (`release-please`) and support for `-dev` pre-release versions on
   `release-please` maintains the release PR; the README status line carries an
   `x-release-please-version` marker so the version triad moves together.
 
-- **Conventional Commits lint (`scripts/check_commit_lint.sh`, `.github/workflows/commit-lint.yml`).**
-  Pull request titles and commit subjects must follow Conventional Commits, and a change to
-  `rust-version` requires a breaking-change marker (`!:` or a `BREAKING CHANGE:` footer).
+- **Conventional Commits lint (`scripts/check_commit_lint.sh`).** Checks that pull request titles
+  and commit subjects follow Conventional Commits, and that a change to `rust-version` carries a
+  breaking-change marker (`!:` or a `BREAKING CHANGE:` footer). Not yet wired into CI.
 
 - **`-dev` pre-release versions (`scripts/check_release_ready.sh`, `.github/workflows/release.yml`).**
   `main` may carry `X.Y.Z-dev`; release mode (`--release` or a tag ref) requires exact `x.y.z`
