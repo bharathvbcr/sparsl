@@ -9,7 +9,9 @@ All notable changes to `sparsl` are recorded here. The format follows
 ## [0.4.0] — 2026-12-13
 
 Toolchain floor release. The minor version moves because `rust-version` moved
-from `1.82` to `1.100` (owner decision, 2026-11-12).
+from `1.82` to `1.100` (owner decision, 2026-11-12). Automated release
+management (`release-please`) and `-dev` pre-release versions on `main` are
+added for subsequent releases.
 
 ### Added
 
@@ -17,6 +19,18 @@ from `1.82` to `1.100` (owner decision, 2026-11-12).
   Compares `HEAD` against the latest `v*` tag and fails pull requests that raise `rust-version`
   or introduce breaking Rust public API changes (via `cargo-semver-checks`) while `Cargo.toml`
   still carries the latest tag's version.
+
+- **Release automation (`release-please-config.json`, `.github/workflows/release-please.yml`).**
+  `release-please` maintains the release PR; the README status line carries an
+  `x-release-please-version` marker so the version triad moves together.
+
+- **Conventional Commits lint (`scripts/check_commit_lint.sh`, `.github/workflows/commit-lint.yml`).**
+  Pull request titles and commit subjects must follow Conventional Commits, and a change to
+  `rust-version` requires a breaking-change marker (`!:` or a `BREAKING CHANGE:` footer).
+
+- **`-dev` pre-release versions (`scripts/check_release_ready.sh`, `.github/workflows/release.yml`).**
+  `main` may carry `X.Y.Z-dev`; release mode (`--release` or a tag ref) requires exact `x.y.z`
+  parity and the release workflow refuses to publish a `-dev` version.
 
 ### Changed
 
@@ -38,6 +52,13 @@ from `1.82` to `1.100` (owner decision, 2026-11-12).
   `proptest = "=1.6.0"` pin was originally set to keep Cargo 1.82 able to parse the lockfile
   graph; lifting it is left for a separate dependency bump. Added `.cargo/config.toml` with
   `registry.global-min-publish-age = "3 days"` (dependency cooldown; resolution only).
+
+- **The `msrv` job installs the `rust-version` `Cargo.toml` declares instead of
+  hard-coding a toolchain version in `.github/workflows/ci.yml`.** Historically
+  the workflow spelled `1.82.0` in the job and `1.82` in the job name (which
+  matched the 1.82 floor verified on 2026-11-01 before the 2026-11-12 bump to
+  1.100). Reading `rust-version` from `Cargo.toml` keeps the manifest and CI
+  single-sourced so they cannot silently drift apart.
 
 ## [0.3.0] — 2026-09-18
 
@@ -485,6 +506,7 @@ why each piece landed.
 - Canary sentinel buffers around every Metal allocation, and a golden output
   fingerprint pinned across releases.
 
+[Unreleased]: https://github.com/bharathvbcr/sparsl/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.2.1
