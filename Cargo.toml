@@ -15,12 +15,14 @@ license = "MIT OR Apache-2.0"
 # Explicit allowlist so the published .crate ships only crate sources, build
 # inputs (including src/kernels/spmv.metal), tests, examples, and legal/release
 # docs—excluding .claude/, .github/, AGENTS.md, specs/, scripts/, docs/, and
-# assets/.
+# assets/. tests/ci_workflow_gates.rs reads .github/workflows, which is not
+# shipped, so it stays out of the crate as well.
 include = [
     "/Cargo.toml",
     "/build.rs",
     "/src/**",
     "/tests/**",
+    "!/tests/ci_workflow_gates.rs",
     "/examples/**",
     "/README.md",
     "/CHANGELOG.md",
