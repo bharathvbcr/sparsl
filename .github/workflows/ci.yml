@@ -267,6 +267,8 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Version comparison unit cases
+        run: ./scripts/test_check_semver_drift.sh
       - name: Install cargo-semver-checks
         run: cargo install cargo-semver-checks --locked --version 0.52.0
       - name: Check SemVer and rust-version drift against latest v* tag

@@ -93,6 +93,10 @@ if ! grep -q "^\[${footer_ver}\]:" CHANGELOG.md; then
   exit 1
 fi
 
+# A `-dev` version on main is between releases, so [Unreleased] is expected to
+# carry entries; release mode already rejects `-dev`, so the gate below still
+# runs for every version that can be tagged.
+if [[ "$is_dev" -eq 0 ]]; then
 python3 - <<'PY'
 import pathlib, re, sys
 text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
@@ -110,6 +114,7 @@ if m:
         )
         sys.exit(1)
 PY
+fi
 
 if [[ -f Cargo.lock ]]; then
   lock_ver="$(

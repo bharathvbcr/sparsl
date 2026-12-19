@@ -19,10 +19,24 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 version_gt() {
-  # Returns 0 iff dotted numeric version $1 > $2.
+  # Returns 0 iff version $1 > $2. Versions are a dotted numeric core with an
+  # optional pre-release suffix (`0.4.1-dev`, which main may carry between
+  # releases). Cores compare numerically; on equal cores a pre-release orders
+  # below its release (SemVer 2.0.0 section 11). Anything else fails closed.
   local a="$1" b="$2"
+  local a_core="${a%%-*}" b_core="${b%%-*}"
+  local a_pre="" b_pre=""
+  if [[ "$a" == *-* ]]; then a_pre="${a#*-}"; fi
+  if [[ "$b" == *-* ]]; then b_pre="${b#*-}"; fi
+  local v
+  for v in "$a_core" "$b_core"; do
+    if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+      echo "error: cannot compare version core '$v'" >&2
+      exit 1
+    fi
+  done
   local IFS=.
-  local -a va=($a) vb=($b)
+  local -a va=($a_core) vb=($b_core)
   local len=${#va[@]}
   if (( ${#vb[@]} > len )); then len=${#vb[@]}; fi
   local i ai bi
@@ -32,7 +46,8 @@ version_gt() {
     if (( ai > bi )); then return 0; fi
     if (( ai < bi )); then return 1; fi
   done
-  return 1
+  # Equal cores: only a release is greater than its own pre-release.
+  [[ -z "$a_pre" && -n "$b_pre" ]]
 }
 
 parse_pkg_field() {
