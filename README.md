@@ -100,7 +100,7 @@ Within the broader neural and scientific computing ecosystem:
 **The Modularity Rationale (Why a Dedicated Extension):**
 1. **Decoupled Compile Cycles:** Sparse computing logic, prefix scans, and extensive property-based mutation campaigns (`proptest`) remain isolated from universal neural network autograd, dense GEMM, and model training dependencies.
 2. **Isolated Hardware Requirements:** Runs portably on any CPU (x86_64, aarch64) with optional Apple Silicon Metal compute without requiring CUDA/wgpu or dense tensor runtime frameworks.
-3. **Independent Profiling:** Micro-benchmarking crossover thresholds (where sparse CSR representations outperform dense GEMMs across matrix dimensions and density percentages) requires specialized crossover benchmark suites (`scan_crossover`, `spike_crossover`, `narrow_crossover`).
+3. **Independent Profiling:** Micro-benchmarking crossover thresholds separates backend-crossover suites (`crossover`, `batch_crossover`, `scan_crossover`, `spike_crossover`, `narrow_crossover`), the sparse-versus-dense BLAS suite (`dense_crossover`, comparing `sparsl` CSR SpMV/SpMM against Apple Accelerate `cblas_sgemv`/`cblas_sgemm`), and Metal micro-architecture A/B harnesses (`lane_sweep`, `resident_vs_upload`, `wait_strategy_ab`).
 4. **Clean Separation of Concerns:** Downstream event-driven simulations can import `sparsl` directly without dragging in dense autograd, optimizer matrices, or large model runtime graphs.
 
 ---
@@ -187,7 +187,12 @@ Two decisions in that diagram were forced by measurement rather than taste.
 per-call argument forced an 80 MB host-to-device copy before every dispatch on a
 20M-non-zero operator, and Metal lost to `rayon` at every size on that copy
 alone. Moving the weights onto the operator changed the 20,000-row case from
-3.03 ms to 1.01 ms, approximately 3.00× faster.
+3.03 ms to 1.01 ms, approximately 3.00× faster. To verify or refute this claim
+on current hardware, run
+`cargo run --release --features metal --example resident_vs_upload` from a clean
+checkout across 64K–20M non-zeros; the claim holds only when the paired
+`upload+spmv / resident` median exceeds noise (`SPARSL_BENCH_MAX_SPREAD`,
+default `1.20`) with `status = OK`.
 
 **Column indices are validated once, then trusted.** The GPU kernels index `x[col[i]]` with no range check, because a bounds check per non-zero costs more than the multiply it guards. That is sound only because `prepare` proves every stored index is in range before a byte is uploaded, and preparing is the only route to a sparse kernel. An out-of-range `Csr` is a rejected `SparsePlanError`, never an out-of-bounds read of device memory.
 
@@ -219,7 +224,7 @@ That note is the reason the differential suite treats spikes inside a tolerance 
 
 On Metal every line-parallel kernel — SpMV in f32, binary16 and bfloat16, the packed-spike product, the transposed product, batched SpMM and the fused LIF step — is one template instantiated at three lane counts: 1, 8 or 32 lanes per line. One thread per row is the natural CSR loop and the wrong way to feed this memory system, because the 32 lanes of a simdgroup then read 32 addresses one row apart and nothing coalesces; a team of `LPR` lanes reads `LPR` adjacent entries per issued load, at the cost of `LPR - k` idle lanes on a row of `k < LPR` entries. The operator picks its width once, from its own mean line length (`RowKernel::for_shape` in `src/backend/metal.rs`): one lane below 12 entries, eight lanes up to 64, a whole simdgroup above. Plain SpMV, the spike path, the batched product and the fused step all read that one decision, which is what keeps the spike-versus-dense and batch-column-versus-SpMV bit-identities structural rather than a coincidence of shape.
 
-Measured on an M5 Pro with the total non-zero count held at 8M and the line length swept, twenty dispatches per command buffer so the clock sees the kernel and not the submission, six paired order-balanced rounds of ten calls (2026-09-04). Each entry is the previous one-thread-per-row kernel's time divided by the width's, so above 1 is faster:
+**Retained historical measurement (2026-09-04, M5 Pro):** total non-zero count held at 8M with line length swept, twenty dispatches per command buffer so the clock sees the kernel and not the submission, six paired order-balanced rounds of ten calls (raw logs, per-shape spreads, and matrix seeds were not archived when this table was taken). Each entry is the previous one-thread-per-row kernel's time divided by the width's, so above 1 is faster:
 
 ```text
   nnz/row     2     4     6     8    12    16    24    32    48    64   128   256   512
@@ -228,7 +233,7 @@ Measured on an M5 Pro with the total non-zero count held at 8M and the line leng
   32 lanes 0.41  0.59  0.67  0.67  1.02  1.36  1.55  1.70  1.78  1.97  1.89  1.47  1.73
 ```
 
-The one-lane tier is the old scalar loop under uniform dispatch and is never slower than it. The previous one-simdgroup-per-row kernel, which folded with a hardware `simd_sum`, measured within 2% of the 32-lane butterfly at every point, so unifying the tiers under one shuffle reduction gave nothing up. Both thresholds sit at the first measured point where the wider team wins, not the first tie: choosing a width too eagerly silently regresses every short-line workload, while choosing it too late only leaves throughput unclaimed.
+**Verification harness and refutation criteria:** run `cargo run --release --features metal,bench-hooks --example lane_sweep` from a clean checkout on quiet Apple Silicon. It sweeps the same 13 shapes (`nnz/row` 2..512 at 8M non-zeros, 20 dispatches per command buffer), checks dispatch-tier parity (`Scalar`, `Vec8`, `Simd`) and numerical parity within `tolerance_for_spmv` before timing, reports paired medians and max/min spreads, and flags rows above `SPARSL_BENCH_MAX_SPREAD` (default `1.15`) as `NOISY`. Revise `VEC_ROW_MIN_MEAN_NNZ` (`12`) or `SIMD_ROW_MIN_MEAN_NNZ` (`64`) in `src/backend/metal.rs` only when a clean, non-noisy sweep shows the wider tier winning consistently at a different boundary. Both thresholds sit at the first measured point where the wider team wins, not the first tie: choosing a width too eagerly silently regresses every short-line workload, while choosing it too late only leaves throughput unclaimed.
 
 ### The scan, on both substrates
 
@@ -390,14 +395,14 @@ ran on CPU parallel (rayon)
 
 | Optimisation or path | Retained historical result | Honest verdict |
 |---|---:|---|
-| Keep 20M weights resident | **3.03 → 1.01 ms** (~3.00×) | Removed an 80 MB per-call transfer |
+| Keep 20M weights resident (`resident_vs_upload`) | **3.03 → 1.01 ms** (~3.00×) | Removed an 80 MB per-call transfer; verify via `cargo run --release --features metal --example resident_vs_upload` |
 | Metal SpMM vs repeated Metal SpMV | **8.4–22.5×** | Largest same-backend throughput win |
 | Binary16/bfloat16 Metal SpMV | **1.02–1.35×** | Modest and workload-dependent; 1.35× is a noisy endpoint |
 | Packed-spike Metal SpMV, largest vector | **1.30–1.48×** | Useful once packing changes cache fit; no small-vector win |
 | Remove scan host reformatting, 4.2M states | **13.53 → 8.99–10.55 ms** (1.28–1.50×) | Direct optimisation win, but CPU sequential remains faster at 6.47 ms |
 | Metal SpMV vs Rayon, 20M nonzeros | **1.007 vs 1.239 ms** (~1.23×) | Historical top-end win; no universal crossover established |
 
-`cargo run --release --features metal --example crossover` — Apple M5 Pro, CSR at 5% density, milliseconds per SpMV. Fastest arm per row in bold.
+`cargo run --release --features metal --example crossover` — retained historical M5 Pro run, CSR at 5% density across `sparsl` backends only (CPU sequential, CPU parallel, Metal), milliseconds per SpMV. Fastest arm per row in bold. To compare `sparsl` CSR SpMV and SpMM against Apple Accelerate dense BLAS (`cblas_sgemv` and `cblas_sgemm`) at 5% density and adjacent densities (0.5%, 2%, 5%, 20%), run `cargo run --release --features metal,accelerate --example dense_crossover` on macOS (it fails closed on non-macOS rather than substituting a naive dense loop).
 
 | N | nnz | CPU sequential | CPU parallel | Metal |
 | ---: | ---: | ---: | ---: | ---: |
@@ -624,8 +629,14 @@ itself spins on the status for 100 µs — where most small dispatches finish �
 then blocks in `waitUntilSignaledValue:timeoutMS:` for the remainder of the
 deadline and re-checks the status when the event fires. That replaced a
 doubling-sleep poll whose period reached 1 ms: a kernel finishing at 1.4 ms was
-not observed until 2.4 ms, and a paired in-process A/B on an M5 Pro put the
-poll at 1.02–1.28× the event wait's median call time across 64K–20M non-zeros.
+not observed until 2.4 ms, and a retained historical paired in-process A/B on an
+M5 Pro put the poll at 1.02–1.28× the event wait's median call time across
+64K–20M non-zeros. To verify or refute that ratio on current hardware under
+identical timeout and quarantine semantics, run
+`cargo run --release --features metal,bench-hooks --example wait_strategy_ab`
+from a clean checkout and check that the paired `poll / event` median remains
+above 1.00× with `status = OK` (spread within `SPARSL_BENCH_MAX_SPREAD`,
+default `1.20`).
 Workloads whose single command legitimately needs longer must be
 chunked; at that point they are indistinguishable from a driver wedge. Metal's
 `commandBuffer`, `commit`, status, allocation, and compilation selectors are

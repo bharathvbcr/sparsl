@@ -49,6 +49,14 @@ metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 # so. See `src/backend/cuda.rs` for why this is a feature and not a silent CPU
 # fallback.
 cuda = []
+# Narrow, non-default benchmark selectors for Metal `RowKernel` tier sweeps and
+# completion wait-strategy A/B comparisons. Kept disabled in default and
+# `docs.rs` builds so production routing and public API remain untouched.
+bench-hooks = []
+# Enables macOS Apple Accelerate CBLAS dense baselines (`cblas_sgemv` /
+# `cblas_sgemm`) in `examples/dense_crossover.rs`. The core library crate has
+# zero Accelerate link dependencies on any target.
+accelerate = []
 
 [dependencies]
 rand = "0.8"
@@ -115,3 +123,19 @@ required-features = ["metal"]
 [[example]]
 name = "batch_crossover"
 required-features = ["metal"]
+
+[[example]]
+name = "lane_sweep"
+required-features = ["metal", "bench-hooks"]
+
+[[example]]
+name = "dense_crossover"
+required-features = ["accelerate"]
+
+[[example]]
+name = "resident_vs_upload"
+required-features = ["metal"]
+
+[[example]]
+name = "wait_strategy_ab"
+required-features = ["metal", "bench-hooks"]

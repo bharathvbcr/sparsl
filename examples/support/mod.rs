@@ -44,6 +44,7 @@ impl BenchConfig {
 }
 
 /// Robust summary of independent positive timing samples.
+#[allow(dead_code)] // Fail-closed non-macOS examples only invoke provenance helpers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampleStats {
     pub median: f64,
@@ -51,6 +52,7 @@ pub struct SampleStats {
     pub max: f64,
 }
 
+#[allow(dead_code)] // Fail-closed non-macOS examples only invoke provenance helpers.
 impl SampleStats {
     pub fn from_samples(samples: &[f64]) -> Result<Self, String> {
         validate_samples(samples)?;
@@ -78,6 +80,7 @@ impl SampleStats {
 }
 
 /// Summarize the per-round ratio between two measurements taken as a pair.
+#[allow(dead_code)] // Fail-closed non-macOS examples only invoke provenance helpers.
 pub fn paired_ratio_stats(numerator: &[f64], denominator: &[f64]) -> Result<SampleStats, String> {
     if numerator.len() != denominator.len() {
         return Err(format!(
@@ -284,6 +287,7 @@ pub fn balanced_arm_order(round: usize, arm_count: usize) -> impl Iterator<Item 
     })
 }
 
+#[allow(dead_code)] // Fail-closed non-macOS examples only invoke provenance helpers.
 pub fn milliseconds_per_iteration(elapsed: Duration, iterations: usize) -> f64 {
     assert!(iterations > 0, "benchmark iteration count must be positive");
     elapsed.as_secs_f64() * 1000.0 / iterations as f64
@@ -334,12 +338,14 @@ pub fn print_provenance(benchmark: &str, config: BenchConfig) {
     };
     println!("  source_reproducible_from_revision: {source_reproducible}");
     println!(
-        "  build: profile={profile}, arch={}, os={}, pointer_width={}, metal={}, cuda={}",
+        "  build: profile={profile}, arch={}, os={}, pointer_width={}, metal={}, cuda={}, bench_hooks={}, accelerate={}",
         env::consts::ARCH,
         env::consts::OS,
         usize::BITS,
         cfg!(feature = "metal"),
-        cfg!(feature = "cuda")
+        cfg!(feature = "cuda"),
+        cfg!(feature = "bench-hooks"),
+        cfg!(feature = "accelerate")
     );
     println!(
         "  rustc_on_path: {}",
@@ -377,6 +383,53 @@ pub fn print_provenance(benchmark: &str, config: BenchConfig) {
     );
 }
 
+/// Parse a bounded unsigned count from an environment variable.
+#[allow(dead_code)] // Shared across examples with different optional knobs.
+pub fn env_bounded_count(
+    name: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> Result<usize, String> {
+    env_count(name, default, min, max)
+}
+
+/// Parse the maximum acceptable max/min spread (`SPARSL_BENCH_MAX_SPREAD`).
+#[allow(dead_code)] // Shared across examples; not every legacy example gates spread.
+pub fn env_max_spread(default: f64) -> Result<f64, String> {
+    match env::var("SPARSL_BENCH_MAX_SPREAD") {
+        Ok(raw) => parse_max_spread(Some(&raw), default),
+        Err(env::VarError::NotPresent) => parse_max_spread(None, default),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err("SPARSL_BENCH_MAX_SPREAD is not valid Unicode".to_owned())
+        }
+    }
+}
+
+/// Return true if any observed max/min spread exceeds `max_spread` (or is non-finite).
+#[allow(dead_code)] // Shared across examples; not every legacy example gates spread.
+pub fn exceeds_noise_bound(spreads: &[f64], max_spread: f64) -> bool {
+    spreads
+        .iter()
+        .any(|&spread| !spread.is_finite() || spread > max_spread)
+}
+
+fn parse_max_spread(raw: Option<&str>, default: f64) -> Result<f64, String> {
+    let value = match raw {
+        Some(raw) => raw
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("SPARSL_BENCH_MAX_SPREAD must be a finite float, got {raw:?}"))?,
+        None => default,
+    };
+    if !value.is_finite() || !(1.01..=10.0).contains(&value) {
+        return Err(format!(
+            "SPARSL_BENCH_MAX_SPREAD must be in the inclusive range 1.01..=10.0, got {value}"
+        ));
+    }
+    Ok(value)
+}
+
 fn env_count(name: &str, default: usize, min: usize, max: usize) -> Result<usize, String> {
     match env::var(name) {
         Ok(raw) => parse_bounded_count(name, Some(&raw), default, min, max),
@@ -385,6 +438,7 @@ fn env_count(name: &str, default: usize, min: usize, max: usize) -> Result<usize
     }
 }
 
+#[allow(dead_code)] // Fail-closed non-macOS examples only invoke provenance helpers.
 fn validate_samples(samples: &[f64]) -> Result<(), String> {
     if samples.is_empty() {
         return Err("cannot summarize an empty sample set".to_owned());
@@ -471,9 +525,9 @@ fn normalize_command_output(stdout: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        balanced_arm_order, max_abs_finite, max_abs_product, max_row_nnz, paired_ratio_stats,
-        parse_bounded_count, reference_spmv, require_even_sample_rounds, time_zeroed_output,
-        verify_float_output, SampleStats,
+        balanced_arm_order, exceeds_noise_bound, max_abs_finite, max_abs_product, max_row_nnz,
+        paired_ratio_stats, parse_bounded_count, parse_max_spread, reference_spmv,
+        require_even_sample_rounds, time_zeroed_output, verify_float_output, SampleStats,
     };
     use sparsl::Csr;
 
@@ -629,5 +683,17 @@ mod tests {
             .expect("repeated products");
         assert!(elapsed.is_finite());
         assert_eq!(output, vec![8.0, -15.0]);
+    }
+
+    #[test]
+    fn noise_bound_helpers_validate_and_classify_spreads() {
+        assert_eq!(parse_max_spread(None, 1.15), Ok(1.15));
+        assert_eq!(parse_max_spread(Some(" 1.25 "), 1.15), Ok(1.25));
+        assert!(parse_max_spread(Some("1.00"), 1.15).is_err());
+        assert!(parse_max_spread(Some("12.0"), 1.15).is_err());
+        assert!(parse_max_spread(Some("nan"), 1.15).is_err());
+        assert!(!exceeds_noise_bound(&[1.00, 1.15], 1.15));
+        assert!(exceeds_noise_bound(&[1.00, 1.16], 1.15));
+        assert!(exceeds_noise_bound(&[f64::NAN], 1.15));
     }
 }
