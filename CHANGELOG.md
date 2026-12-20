@@ -4,6 +4,24 @@ All notable changes to `sparsl` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1](https://github.com/bharathvbcr/sparsl/compare/sparsl-v0.4.0...sparsl-v0.4.1) (2026-12-20)
+
+
+### Features
+
+* **bench:** add paired A/B harnesses and Apple Accelerate dense baselines ([9ca101e](https://github.com/bharathvbcr/sparsl/commit/9ca101ed53f21a8bd872000d95b06e4806096072))
+* **release:** prepare v0.4.0 and automate releases with -dev versions ([57ba6ac](https://github.com/bharathvbcr/sparsl/commit/57ba6ace728788f25b3331df1d4c9b7d9b5a1255))
+
+
+### Bug Fixes
+
+* **ci:** hold PR [#7](https://github.com/bharathvbcr/sparsl/issues/7)'s reusable-workflow jobs out of ci.yml ([957a73c](https://github.com/bharathvbcr/sparsl/commit/957a73c07da2e16756a2968e0919e3e3c8171058))
+* **ci:** keep the shipped metal feature set under test beside PR [#11](https://github.com/bharathvbcr/sparsl/issues/11)'s run ([5b867c7](https://github.com/bharathvbcr/sparsl/commit/5b867c75a92cda00ae590cb87eba5ec42e855282))
+* **ci:** remove duplicate top-level permissions key and assert uniqueness ([ab287a4](https://github.com/bharathvbcr/sparsl/commit/ab287a4b4b009d063954d97f2ae1b31f59bed2ce))
+* **ci:** scope TESSL_ABI_VERSION breaking-change check to source definitions ([57b51ab](https://github.com/bharathvbcr/sparsl/commit/57b51abb22b1d77a218ae404d779a80f941cd226))
+* **release:** drop post-release push to main that cannot run under split permissions ([c3a2831](https://github.com/bharathvbcr/sparsl/commit/c3a2831aae20185d439df78f36731dfe83399588))
+* **release:** make the SemVer gate and [Unreleased] gate accept -dev versions ([2edc511](https://github.com/bharathvbcr/sparsl/commit/2edc5111fd5b81f2c51d756ecf2d0ba6c638c420))
+
 ## [Unreleased]
 
 ## [0.4.0] — 2026-12-13
