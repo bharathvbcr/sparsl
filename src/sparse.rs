@@ -21,20 +21,44 @@ pub enum CsrError {
     /// `row_ptr` must contain at least one entry (`[0]` for an empty graph).
     EmptyRowPtr,
     /// `row_ptr[0]` must be `0`.
-    NonZeroStart { start: u32 },
+    NonZeroStart {
+        /// Observed starting offset in `row_ptr[0]`.
+        start: u32,
+    },
     /// `row_ptr` must be monotonically non-decreasing.
-    NotMonotonic { index: usize },
+    NotMonotonic {
+        /// Index in `row_ptr` where the decrease occurred.
+        index: usize,
+    },
     /// `row_ptr[last]` must equal `col.len()`.
-    NnzMismatch { row_ptr_end: u32, col_len: usize },
+    NnzMismatch {
+        /// Final value of `row_ptr`.
+        row_ptr_end: u32,
+        /// Actual length of `col`.
+        col_len: usize,
+    },
     /// A stored column index is at or past the declared column count.
-    ColumnOutOfRange { col: u32, ncols: usize },
+    ColumnOutOfRange {
+        /// Out-of-range column index.
+        col: u32,
+        /// Declared column count.
+        ncols: usize,
+    },
     /// Column indices within a row must be non-decreasing.
     ///
     /// Duplicates are allowed (multi-edges / separate synapses). A decrease
     /// at `edge` inside `row` is rejected so GPU gathers see coalesced order.
-    RowUnsorted { row: usize, edge: usize },
+    RowUnsorted {
+        /// Row index where column order decreased.
+        row: usize,
+        /// Edge index in `col` where the decrease occurred.
+        edge: usize,
+    },
     /// A CSC build step overflowed a `u32` degree, column pointer, or edge id.
-    OffsetOverflow { what: &'static str },
+    OffsetOverflow {
+        /// Name of the counter or offset that overflowed `u32`.
+        what: &'static str,
+    },
 }
 
 impl core::fmt::Display for CsrError {

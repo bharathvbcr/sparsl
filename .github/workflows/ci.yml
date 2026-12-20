@@ -9,6 +9,9 @@ on:
     # 05:10 UTC daily, for the soak job below only.
     - cron: '10 5 * * *'
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -40,9 +43,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test (release)
         # Release, because the stress suite's soak and long-row cases are
         # impractically slow unoptimised.
@@ -57,13 +62,16 @@ jobs:
     if: ${{ github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-features --all-targets -- -D warnings
       - name: Docs build clean (linux, no metal feature)
         # Three public doc comments linked private items; one named
         # `SparseOp::prepare`, which exists but is crate-private — the public
@@ -71,6 +79,29 @@ jobs:
         run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      - name: Generated docs are up to date
+        run: python3 scripts/sync_docs.py --check
+
+  # ---------------------------------------------------------------------------
+  # Supply-chain policy: licenses, advisories, bans and sources, read from the
+  # repo's deny.toml. An inline job on a GitHub-hosted runner rather than a call
+  # to a reusable workflow: a `uses:` job takes its runner from the callee, so
+  # tests/ci_workflow_gates.rs cannot prove it hosted and rejects it. The
+  # cargo-deny version is pinned and installed with its own lockfile.
+  # ---------------------------------------------------------------------------
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install cargo-deny 0.20.2
+        run: cargo install cargo-deny --version 0.20.2 --locked
+      - run: cargo deny --manifest-path Cargo.toml --config deny.toml check
 
   # ---------------------------------------------------------------------------
   # Metal, tested for real on a hosted runner.
@@ -93,14 +124,17 @@ jobs:
     if: ${{ github.event_name != 'schedule' }}
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Report which device this runner has
         run: cargo run --release --features metal --example readme
       - run: cargo clippy --features metal --all-targets -- -D warnings
+      - run: cargo clippy --features metal,bench-hooks,accelerate --all-targets -- -D warnings
       - name: Docs build clean (with the metal feature)
         # `[package.metadata.docs.rs]` renders this crate for
         # aarch64-apple-darwin with `metal` on, so that configuration is the one
@@ -112,7 +146,19 @@ jobs:
       - name: Full suite with Metal
         # Serialize GPU work and keep Apple's shader validator fail-closed. The
         # same configuration is used by the local 4,096-case qualification run.
+        # This is the feature set users build, so it is tested on its own: the
+        # benchmark-only features below must not be the only configuration that
+        # runs the suite.
         run: cargo test --features metal --release --all-targets -- --test-threads=1
+        env:
+          MTL_SHADER_VALIDATION: "1"
+          MTL_SHADER_VALIDATION_REPORT_TO_STDERR: "1"
+          MTL_SHADER_VALIDATION_ABORT_ON_FAULT: "1"
+
+      - name: Full suite with Metal and the benchmark-only features
+        # `bench-hooks` adds the hidden RowKernel / wait-strategy entry points
+        # and their tests; `accelerate` builds the dense_crossover baselines.
+        run: cargo test --features metal,bench-hooks,accelerate --release --all-targets -- --test-threads=1
         env:
           MTL_SHADER_VALIDATION: "1"
           MTL_SHADER_VALIDATION_REPORT_TO_STDERR: "1"
@@ -131,15 +177,37 @@ jobs:
   # of skipping. Set `HAS_METAL_RUNNER` to `true` under
   # Settings → Secrets and variables → Actions → Variables once a runner is
   # registered.
+  #
+  # Fork exposure: this is a public repository, and GitHub says self-hosted
+  # runners "should almost never be used for public repositories" because anyone
+  # who can fork and open a pull request can try to compromise the runner
+  # (docs.github.com, "Secure use reference"). The `if` below is NOT a security
+  # boundary: a pull_request run executes on the PR's merge ref
+  # (refs/pull/N/merge; docs.github.com, "Events that trigger workflows"), whose
+  # workflow file the fork's author controls, so a PR can simply delete the
+  # condition. It only stops an unmodified workflow from queueing fork PRs on
+  # the runner by accident. The real controls are owner settings, which nothing
+  # here asserts are set:
+  #   1. Settings -> Actions -> General -> "Approval for running fork pull
+  #      request workflows from contributors": choose "Require approval for all
+  #      external contributors" (docs.github.com, "Managing GitHub Actions
+  #      settings for a repository").
+  #   2. Restrict the runner with a runner group limited to selected
+  #      repositories (docs.github.com, "Secure use reference").
+  # Do not register a runner on this repository without both.
+  # tests/ci_workflow_gates.rs holds every job that is not provably GitHub-hosted
+  # to this guard, so the accidental case stays closed.
   # ---------------------------------------------------------------------------
   metal-bench:
     name: metal / crossover measurement on bare metal
-    if: ${{ github.event_name != 'schedule' && vars.HAS_METAL_RUNNER == 'true' }}
+    if: ${{ github.event_name != 'schedule' && vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --features metal --release --all-targets -- --test-threads=1
       - name: Crossover measurement
         # Not a gate — the numbers land in the job log so a regression in the
@@ -151,6 +219,10 @@ jobs:
           cargo run --locked --release --features metal --example spike_crossover
           cargo run --locked --release --features metal --example scan_crossover
           cargo run --locked --release --features metal --example batch_crossover
+          cargo run --locked --release --features metal,bench-hooks --example lane_sweep
+          cargo run --locked --release --features metal,accelerate --example dense_crossover
+          cargo run --locked --release --features metal --example resident_vs_upload
+          cargo run --locked --release --features metal,bench-hooks --example wait_strategy_ab
 
   # ---------------------------------------------------------------------------
   # Unverified, `rust-version` is just a string in a manifest, so this builds
@@ -184,7 +256,9 @@ jobs:
     if: ${{ github.event_name != 'schedule' }}
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rust toolchain at the declared rust-version
         # `test -n` so a renamed or reformatted field fails here instead of
         # quietly installing whatever `rustup default ""` would pick.
@@ -194,10 +268,33 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           rustup default "$msrv"
           rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo check --locked --all-targets
       - run: cargo check --locked --all-features --all-targets
+
+  # ---------------------------------------------------------------------------
+  # SemVer and toolchain-floor drift gate. Compares HEAD against the latest v*
+  # tag and blocks unversioned breaking Rust API or rust-version changes while
+  # Cargo.toml still equals the published tag.
+  # ---------------------------------------------------------------------------
+  semver-gate:
+    name: SemVer & floor drift gate
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Version comparison unit cases
+        run: ./scripts/test_check_semver_drift.sh
+      - name: Install cargo-semver-checks
+        run: cargo install cargo-semver-checks --locked --version 0.52.0
+      - name: Check SemVer and rust-version drift against latest v* tag
+        run: ./scripts/check_semver_drift.sh
 
   # ---------------------------------------------------------------------------
   # Soak. Scheduled and manual only — too slow for every push.
@@ -216,9 +313,11 @@ jobs:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Differential fuzz, 50k randomized operations and shapes
         env:
           PROPTEST_CASES: 50000

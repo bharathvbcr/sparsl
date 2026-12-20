@@ -232,13 +232,16 @@ use host_copy_probe::{note_host_copy, note_submission};
 ///
 /// A team of `LPR` lanes coalesces `LPR` adjacent entries per issued load and
 /// idles `LPR - k` lanes on a line of `k < LPR` entries, so the right width
-/// follows the mean line length. Measured on an M5 Pro with the total
-/// non-zero count held at 8M and the line length swept -- so what moves
-/// between points is lane occupancy and coalescing, not the amount of work --
-/// and with twenty dispatches per command buffer so the clock sees the kernel
-/// rather than the submission (2026-09-04). Six paired, order-balanced rounds
-/// of ten calls; each entry is the previous one-thread-per-row kernel's time
-/// divided by the width's time at the same shape, so above 1 is faster:
+/// follows the mean line length.
+///
+/// **Retained historical measurement (2026-09-04, M5 Pro):** total non-zero
+/// count held at 8M with line length swept — so what moves between points is
+/// lane occupancy and coalescing, not the amount of work — and twenty
+/// dispatches per command buffer so the clock sees the kernel rather than the
+/// submission. Six paired, order-balanced rounds of ten calls (raw logs and
+/// per-shape noise floors were not archived when this table was taken); each
+/// entry is the previous one-thread-per-row kernel's time divided by the
+/// width's time at the same shape, so above 1 is faster:
 ///
 /// ```text
 ///   nnz/row     2     4     6     8    12    16    24    32    48    64   128   256   512
@@ -247,16 +250,18 @@ use host_copy_probe::{note_host_copy, note_submission};
 ///   32 lanes 0.41  0.59  0.67  0.67  1.02  1.36  1.55  1.70  1.78  1.97  1.89  1.47  1.73
 /// ```
 ///
-/// The one-lane kernel is the old scalar loop under uniform dispatch and is
-/// never slower than it. Eight lanes trail one lane by 8% at 8 entries and
-/// overtake it at 12, then hold a 1.3-1.95x win to 64; the full simdgroup
-/// ties them at 64 and pulls ahead from 128 (1.89 against 1.55). The previous
-/// `simd_sum` kernel measured within 2% of the 32-lane butterfly at every
-/// point, so unifying the tiers gave nothing up. Both thresholds sit at the
-/// first measured point where the wider team wins rather than at the first
-/// tie: the asymmetric error is choosing a width too eagerly, which silently
-/// regresses every short-line workload, while choosing it too late only
-/// leaves throughput unclaimed.
+/// **Verification harness and refutation criteria:** rerun
+/// `cargo run --release --features metal,bench-hooks --example lane_sweep`
+/// from a clean checkout on quiet Apple Silicon hardware. That harness checks
+/// dispatch-tier parity and `tolerance_for_spmv` numerical parity for every
+/// tier before timing, reports paired medians and max/min spreads, and flags
+/// rows above `SPARSL_BENCH_MAX_SPREAD` (default `1.15`) as `NOISY`. Revise
+/// `VEC_ROW_MIN_MEAN_NNZ` (`12`) or `SIMD_ROW_MIN_MEAN_NNZ` (`64`) only when a
+/// clean, non-noisy run shows the wider tier winning consistently at a
+/// different boundary. Both thresholds sit at the first measured point where
+/// the wider team wins rather than at the first tie: the asymmetric error is
+/// choosing a width too eagerly, which silently regresses every short-line
+/// workload, while choosing it too late only leaves throughput unclaimed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowKernel {
     /// One thread per line. Wastes no lanes on short lines.
@@ -314,6 +319,24 @@ impl RowKernel {
             Self::Vec8
         } else {
             Self::Simd
+        }
+    }
+
+    #[cfg(feature = "bench-hooks")]
+    fn from_bench_kernel(kernel: super::MetalRowKernel) -> Self {
+        match kernel {
+            super::MetalRowKernel::Scalar => Self::Scalar,
+            super::MetalRowKernel::Vec8 => Self::Vec8,
+            super::MetalRowKernel::Simd => Self::Simd,
+        }
+    }
+
+    #[cfg(feature = "bench-hooks")]
+    fn to_bench_kernel(self) -> super::MetalRowKernel {
+        match self {
+            Self::Scalar => super::MetalRowKernel::Scalar,
+            Self::Vec8 => super::MetalRowKernel::Vec8,
+            Self::Simd => super::MetalRowKernel::Simd,
         }
     }
 }
@@ -603,6 +626,7 @@ struct LinePipelines {
     fused_spikes_indexed: ComputePipelineState,
 }
 
+/// Native Apple Silicon Metal device and compiled compute pipelines for `sparsl`.
 pub struct MetalDevice {
     device: MtlDevice,
     /// Submission queue. Replaced by [`reset_runtime`] after quarantine clears.
@@ -2211,6 +2235,142 @@ impl MetalSparse {
         Ok(())
     }
 
+    /// Benchmark-only: return the production `RowKernel` tier selected for this
+    /// operator.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_row_kernel(&self) -> super::MetalRowKernel {
+        self.row_kernel.to_bench_kernel()
+    }
+
+    /// Benchmark-only: encode `dispatches` back-to-back f32 SpMV calls using an
+    /// explicit `RowKernel` tier into one command buffer, returning the tier
+    /// that executed. Production routing in `spmv` never calls this path.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_spmv_with_kernel(
+        &self,
+        kernel: super::MetalRowKernel,
+        dispatches: usize,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<super::MetalRowKernel, OpError> {
+        if self.precision != super::WeightPrecision::F32 {
+            return Err(OpError::Backend {
+                reason: "bench_metal_spmv_with_kernel requires an f32 operator",
+            });
+        }
+        let mut guard = self.scratch.lock().map_err(|_| OpError::Backend {
+            reason: "sparsl scratch mutex is poisoned",
+        })?;
+        let scratch = &mut *guard;
+        ensure_device_healthy()?;
+        if scratch.x_external.is_none() {
+            write_from(&scratch.x, &x[..self.shape.ncols]);
+        }
+        if scratch.y_external.is_none() {
+            scratch.y.write(y);
+        }
+
+        let row_kernel = RowKernel::from_bench_kernel(kernel);
+        let pipeline = &self.device.tier(row_kernel).spmv;
+        let cb = self
+            .device
+            .command_buffer("bench_spmv: Metal returned no command buffer")?;
+        let enc = cb.computeCommandEncoder().ok_or(OpError::Backend {
+            reason: "bench_spmv: Metal returned no compute encoder",
+        })?;
+        let x_buf = scratch.x_buf();
+        let y_buf = scratch.y_buf();
+        enc.setComputePipelineState(pipeline);
+        set_buf(&enc, 0, &self.row_ptr);
+        set_buf(&enc, 1, &self.col);
+        set_buf(&enc, 2, &self.values);
+        set_buf(&enc, 3, x_buf);
+        set_buf(&enc, 4, y_buf);
+        set_u32(&enc, 5, self.shape.nrows as u32);
+        for _ in 0..dispatches {
+            dispatch_lines(&enc, row_kernel, &self.device, pipeline, self.shape.nrows);
+        }
+        enc.endEncoding();
+        submit_and_wait(cb, "bench_spmv", &mut scratch.completion)?;
+        if scratch.y_external.is_none() {
+            scratch.y.assert_intact();
+            read_into(&scratch.y.buffer, y);
+        } else {
+            read_into(scratch.y_buf(), y);
+        }
+        drop(guard);
+        Ok(row_kernel.to_bench_kernel())
+    }
+
+    /// Benchmark-only: run the production SpMV dispatch path while selecting
+    /// between `MTLSharedEvent` and doubling-sleep polling for completion wait.
+    /// Bounded completion timeout and quarantine semantics remain identical.
+    #[cfg(feature = "bench-hooks")]
+    pub fn bench_spmv_with_wait_strategy(
+        &self,
+        strategy: super::MetalWaitStrategy,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<(), OpError> {
+        let mut guard = self.scratch.lock().map_err(|_| OpError::Backend {
+            reason: "sparsl scratch mutex is poisoned",
+        })?;
+        let scratch = &mut *guard;
+        ensure_device_healthy()?;
+        if scratch.x_external.is_none() {
+            write_from(&scratch.x, &x[..self.shape.ncols]);
+        }
+        if scratch.y_external.is_none() {
+            scratch.y.write(y);
+        }
+
+        let cb = self
+            .device
+            .command_buffer("bench_wait_spmv: Metal returned no command buffer")?;
+        let enc = cb.computeCommandEncoder().ok_or(OpError::Backend {
+            reason: "bench_wait_spmv: Metal returned no compute encoder",
+        })?;
+        let x_buf = scratch.x_buf();
+        let y_buf = scratch.y_buf();
+        match self.hybrid.as_ref() {
+            Some(hybrid) => {
+                encode_hybrid_spmv(self, &enc, hybrid, x_buf, y_buf)?;
+            }
+            None => {
+                let tier = self.device.tier(self.row_kernel);
+                let (pipeline, values) = match (self.precision, self.values_narrow.as_ref()) {
+                    (super::WeightPrecision::F16, Some(narrow)) => (&tier.spmv_f16, narrow),
+                    (super::WeightPrecision::Bf16, Some(narrow)) => (&tier.spmv_bf16, narrow),
+                    _ => (&tier.spmv, &self.values),
+                };
+                enc.setComputePipelineState(pipeline);
+                set_buf(&enc, 0, &self.row_ptr);
+                set_buf(&enc, 1, &self.col);
+                set_buf(&enc, 2, values);
+                set_buf(&enc, 3, x_buf);
+                set_buf(&enc, 4, y_buf);
+                set_u32(&enc, 5, self.shape.nrows as u32);
+                dispatch_lines(
+                    &enc,
+                    self.row_kernel,
+                    &self.device,
+                    pipeline,
+                    self.shape.nrows,
+                );
+            }
+        }
+        enc.endEncoding();
+        submit_and_wait_with_strategy(cb, "SpMV", &mut scratch.completion, strategy)?;
+        if scratch.y_external.is_none() {
+            scratch.y.assert_intact();
+            read_into(&scratch.y.buffer, y);
+        } else {
+            read_into(scratch.y_buf(), y);
+        }
+        drop(guard);
+        Ok(())
+    }
+
     fn encode_fused_step(
         &self,
         enc: &ComputeEncoder,
@@ -3221,6 +3381,81 @@ fn submit_and_wait(
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(cb);
             Err(error)
+        }
+    }
+}
+
+/// Benchmark-only completion wait using doubling-sleep polling (10 us..=1 ms)
+/// inside the exact same `wait_for_completion_core` deadline and quarantine
+/// loop as production `wait_for_completion_with_timeout`.
+#[cfg(feature = "bench-hooks")]
+fn wait_for_completion_with_sleep_poll(
+    cb: &ProtocolObject<dyn MTLCommandBuffer>,
+    operation: &'static str,
+    admission: &MetalAdmission,
+    timeout: Duration,
+) -> Result<(), CompletionWaitError> {
+    let started = Instant::now();
+    let spin_until = Duration::from_micros(100);
+    let mut sleep_us = 10u64;
+
+    wait_for_completion_core(
+        operation,
+        admission,
+        timeout,
+        || cb.status(),
+        || {
+            cb.error()
+                .map(|error| error.localizedDescription().to_string())
+        },
+        || started.elapsed(),
+        |waited| {
+            if waited < spin_until {
+                std::hint::spin_loop();
+                return;
+            }
+            std::thread::sleep(Duration::from_micros(sleep_us));
+            sleep_us = sleep_us.saturating_mul(2).min(1_000);
+        },
+    )
+}
+
+/// Benchmark-only submission helper selecting between `MTLSharedEvent` and
+/// doubling-sleep polling while preserving identical admission, timeout, and
+/// quarantine semantics.
+#[cfg(feature = "bench-hooks")]
+fn submit_and_wait_with_strategy(
+    cb: RetainedCommandBuffer,
+    operation: &'static str,
+    completion: &mut Completion,
+    strategy: super::MetalWaitStrategy,
+) -> Result<(), OpError> {
+    match strategy {
+        super::MetalWaitStrategy::SharedEvent => submit_and_wait(cb, operation, completion),
+        super::MetalWaitStrategy::DoublingSleepPoll => {
+            admit_submission(&METAL_ADMISSION, || cb.commit())
+                .map_err(|reason| OpError::Backend { reason })?;
+            #[cfg(test)]
+            {
+                note_submission();
+            }
+            let wait = wait_for_completion_with_sleep_poll(
+                &cb,
+                operation,
+                &METAL_ADMISSION,
+                METAL_COMMAND_TIMEOUT,
+            );
+            match wait {
+                Ok(()) => Ok(()),
+                Err(CompletionWaitError::Terminal(error)) => Err(error),
+                Err(CompletionWaitError::TimedOut(error)) => {
+                    TIMED_OUT_COMMANDS
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(cb);
+                    Err(error)
+                }
+            }
         }
     }
 }

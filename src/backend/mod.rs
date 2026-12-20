@@ -47,6 +47,76 @@ pub(crate) mod metal;
 
 pub mod cuda;
 
+/// Benchmark-only Metal `RowKernel` lane-width selector.
+///
+/// Exposed only when the non-default `bench-hooks` feature is enabled so
+/// `examples/lane_sweep.rs` can force an explicit lane tier and verify
+/// dispatch-tier parity without altering default production routing.
+#[cfg(feature = "bench-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalRowKernel {
+    /// One thread per row (`l1`).
+    Scalar,
+    /// Eight lanes per row (`l8`).
+    Vec8,
+    /// Thirty-two lanes (one simdgroup) per row (`l32`).
+    Simd,
+}
+
+#[cfg(feature = "bench-hooks")]
+impl MetalRowKernel {
+    /// All three production Metal lane tiers in ascending width order.
+    pub const ALL: [Self; 3] = [Self::Scalar, Self::Vec8, Self::Simd];
+
+    /// Human-readable tier label for benchmark tables.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Scalar => "1 lane (Scalar)",
+            Self::Vec8 => "8 lanes (Vec8)",
+            Self::Simd => "32 lanes (Simd)",
+        }
+    }
+
+    /// Lane count per line for this tier.
+    pub const fn lanes(self) -> usize {
+        match self {
+            Self::Scalar => 1,
+            Self::Vec8 => 8,
+            Self::Simd => 32,
+        }
+    }
+}
+
+/// Benchmark-only Metal completion wait strategy selector.
+///
+/// Exposed only when the non-default `bench-hooks` feature is enabled so
+/// `examples/wait_strategy_ab.rs` can compare `MTLSharedEvent` completion
+/// waits against doubling-sleep polling under identical timeout and
+/// quarantine semantics.
+#[cfg(feature = "bench-hooks")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetalWaitStrategy {
+    /// Production path: 100 us spin followed by `MTLSharedEvent`
+    /// `waitUntilSignaledValue:timeoutMS:`.
+    SharedEvent,
+    /// Historical baseline: 100 us spin followed by 10 us..=1 ms
+    /// doubling-sleep polling.
+    DoublingSleepPoll,
+}
+
+#[cfg(feature = "bench-hooks")]
+impl MetalWaitStrategy {
+    /// Human-readable strategy label for benchmark tables.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SharedEvent => "MTLSharedEvent",
+            Self::DoublingSleepPoll => "DoublingSleepPoll",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Backend identity and availability
 // ---------------------------------------------------------------------------
@@ -140,7 +210,9 @@ impl fmt::Display for Backend {
 /// Returned instead of silently falling back to a different substrate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendUnavailable {
+    /// Backend that the caller requested.
     pub requested: Backend,
+    /// Human-readable reason the requested backend cannot execute.
     pub reason: &'static str,
 }
 
@@ -162,7 +234,10 @@ impl std::error::Error for BackendUnavailable {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetalResetError {
     /// At least one submission is still holding an admission permit.
-    ActiveAdmissions { count: usize },
+    ActiveAdmissions {
+        /// Number of outstanding admission permits.
+        count: usize,
+    },
     /// A previously timed-out command buffer has not reached a terminal status.
     NonTerminalCommand,
     /// Opening or rebuilding Metal failed.
@@ -225,7 +300,10 @@ pub enum LifParamsError {
     /// `decay` silently turns every membrane into NaN, every `v >= theta`
     /// comparison false, and the network into one that never spikes again —
     /// which looks like a modelling result rather than a bad input.
-    NotFinite { field: &'static str },
+    NotFinite {
+        /// Name of the non-finite parameter field.
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for LifParamsError {
@@ -257,12 +335,15 @@ impl LifParams {
         })
     }
 
+    /// Return the multiplicative leak factor applied each tick.
     pub const fn decay(self) -> f32 {
         self.decay
     }
+    /// Return the reset membrane potential applied after a spike.
     pub const fn v_reset(self) -> f32 {
         self.v_reset
     }
+    /// Return the adaptive threshold increment added after a spike.
     pub const fn delta_theta(self) -> f32 {
         self.delta_theta
     }
@@ -278,30 +359,74 @@ pub enum SparsePlanError {
     /// `row_ptr` was empty. A zero-row graph still needs `row_ptr == [0]`.
     EmptyRowPtr,
     /// `row_ptr[0]` was not `0`.
-    NonZeroStart { start: u32 },
+    NonZeroStart {
+        /// Observed starting offset in `row_ptr[0]`.
+        start: u32,
+    },
     /// `row_ptr` decreased, so some row had negative length.
-    NotMonotonic { index: usize },
+    NotMonotonic {
+        /// Index in `row_ptr` where the decrease occurred.
+        index: usize,
+    },
     /// `row_ptr.last()` disagreed with `col.len()`.
-    NnzMismatch { row_ptr_end: u32, col_len: usize },
+    NnzMismatch {
+        /// Final value of `row_ptr`.
+        row_ptr_end: u32,
+        /// Actual length of `col`.
+        col_len: usize,
+    },
     /// A stored column index was `>= ncols`.
     ///
     /// On CPU this would be a bounds panic. On GPU it is an out-of-bounds read
     /// of arbitrary device memory, which is why it is rejected before upload
     /// rather than checked per non-zero inside the kernel.
-    ColumnOutOfRange { edge: usize, col: u32, ncols: usize },
+    ColumnOutOfRange {
+        /// Edge index in `col` containing the out-of-range column.
+        edge: usize,
+        /// Out-of-range column index.
+        col: u32,
+        /// Declared column count.
+        ncols: usize,
+    },
     /// Column indices within a row decreased (duplicates are allowed).
-    RowUnsorted { row: usize, edge: usize },
+    RowUnsorted {
+        /// Row index where column order decreased.
+        row: usize,
+        /// Edge index in `col` where the decrease occurred.
+        edge: usize,
+    },
     /// The CSR's stored column count disagreed with the `ncols` passed to prepare.
-    NcolsMismatch { stored: usize, declared: usize },
+    NcolsMismatch {
+        /// Column count stored in the CSR.
+        stored: usize,
+        /// Column count declared to `prepare`.
+        declared: usize,
+    },
     /// The shape does not fit the `u32` indices the GPU kernels use.
-    TooLarge { what: &'static str, value: usize },
+    TooLarge {
+        /// Name of the dimension or count that exceeded `u32`.
+        what: &'static str,
+        /// Observed value that exceeded `u32`.
+        value: usize,
+    },
     /// `weights` did not have one entry per stored non-zero.
-    WeightsLen { expected: usize, got: usize },
+    WeightsLen {
+        /// Expected number of weights (`nnz`).
+        expected: usize,
+        /// Provided slice length.
+        got: usize,
+    },
     /// The device rejected an allocation.
-    Allocation { what: &'static str },
+    Allocation {
+        /// Name of the buffer whose allocation failed.
+        what: &'static str,
+    },
     /// The selected substrate became unavailable after the device handle was
     /// created, so preparing resident state would be unsafe or misleading.
-    Backend { reason: &'static str },
+    Backend {
+        /// Reason the backend refused preparation.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for SparsePlanError {
@@ -357,28 +482,40 @@ impl std::error::Error for SparsePlanError {}
 pub enum OpError {
     /// A slice length did not match the prepared shape.
     Length {
+        /// Name of the operand slice.
         what: &'static str,
+        /// Expected slice length.
         expected: usize,
+        /// Observed slice length.
         got: usize,
     },
     /// A slice was shorter than the minimum the shape requires.
     TooShort {
+        /// Name of the operand slice.
         what: &'static str,
+        /// Minimum required slice length.
         min: usize,
+        /// Observed slice length.
         got: usize,
     },
     /// Deriving an operand length from caller-controlled dimensions overflowed
     /// `usize` before any buffer was read or mutated.
     SizeOverflow {
+        /// Name of the derived size calculation.
         what: &'static str,
+        /// Left-hand factor or operand.
         lhs: usize,
+        /// Right-hand factor or operand.
         rhs: usize,
     },
     /// [`SparseOp::spmv_t`] on an operator built without a reverse index.
     TransposeNotPrepared,
     /// The substrate refused the work and said why. Distinct from the length
     /// errors above: those are caller mistakes, this is the device declining.
-    Backend { reason: &'static str },
+    Backend {
+        /// Reason the backend refused the operation.
+        reason: &'static str,
+    },
     /// Work was submitted but the device reported a terminal failure or did
     /// not reach a terminal state before the backend's bounded deadline.
     ///
@@ -386,7 +523,9 @@ pub enum OpError {
     /// succeeded, but reading the output would otherwise turn a failed or
     /// indefinitely stalled command buffer into a plausible successful result.
     Execution {
+        /// Name of the operation that failed on the device.
         operation: &'static str,
+        /// Diagnostic detail reported by the runtime.
         detail: String,
     },
 }
@@ -1380,6 +1519,7 @@ impl SparseOp {
         self.device.backend.label()
     }
 
+    /// Return the validated matrix dimensions (`nrows`, `ncols`, `nnz`) of this operator.
     pub const fn shape(&self) -> SparseShape {
         self.shape
     }
@@ -2103,6 +2243,88 @@ impl SparseOp {
         match &self.resident {
             OpResident::Metal(op) => op.is_hybrid_forward(),
             _ => false,
+        }
+    }
+
+    /// Benchmark-only: return the production Metal `RowKernel` tier selected
+    /// for this operator at `prepare` time.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_row_kernel(&self) -> Result<MetalRowKernel, OpError> {
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => Ok(op.bench_row_kernel()),
+            OpResident::Cpu { .. } => Err(OpError::Backend {
+                reason: "bench_metal_row_kernel requires a Metal SparseOp",
+            }),
+        }
+    }
+
+    /// Benchmark-only: encode `dispatches` back-to-back f32 SpMV calls on
+    /// Metal using an explicit `RowKernel` tier, returning the tier that
+    /// actually executed.
+    ///
+    /// Fails closed on CPU operators, zero dispatches, or invalid lengths.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_spmv_with_kernel(
+        &self,
+        kernel: MetalRowKernel,
+        dispatches: usize,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<MetalRowKernel, OpError> {
+        if dispatches == 0 {
+            return Err(OpError::Backend {
+                reason: "bench_metal_spmv_with_kernel requires dispatches >= 1",
+            });
+        }
+        require_min_len("x", x.len(), self.shape.ncols())?;
+        require_len("y", y.len(), self.shape.nrows())?;
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => {
+                if self.shape.nrows() == 0 {
+                    return Ok(kernel);
+                }
+                op.bench_spmv_with_kernel(kernel, dispatches, x, y)
+            }
+            OpResident::Cpu { .. } => {
+                let _ = (kernel, dispatches);
+                Err(OpError::Backend {
+                    reason: "bench_metal_spmv_with_kernel requires a Metal SparseOp",
+                })
+            }
+        }
+    }
+
+    /// Benchmark-only: execute `y += A * x` on Metal using an explicit
+    /// completion wait strategy under identical timeout and quarantine
+    /// semantics.
+    #[cfg(feature = "bench-hooks")]
+    #[doc(hidden)]
+    pub fn bench_metal_spmv_with_wait_strategy(
+        &self,
+        strategy: MetalWaitStrategy,
+        x: &[f32],
+        y: &mut [f32],
+    ) -> Result<(), OpError> {
+        require_min_len("x", x.len(), self.shape.ncols())?;
+        require_len("y", y.len(), self.shape.nrows())?;
+        match &self.resident {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            OpResident::Metal(op) => {
+                if self.shape.nrows() == 0 {
+                    return Ok(());
+                }
+                op.bench_spmv_with_wait_strategy(strategy, x, y)
+            }
+            OpResident::Cpu { .. } => {
+                let _ = strategy;
+                Err(OpError::Backend {
+                    reason: "bench_metal_spmv_with_wait_strategy requires a Metal SparseOp",
+                })
+            }
         }
     }
 }

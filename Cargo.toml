@@ -1,6 +1,6 @@
 [package]
 name = "sparsl"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.100"
 description = "Deterministic sparse + scan compute kernels for event-driven simulation, serving as the dedicated Sparse Computing extension of ojas"
@@ -12,14 +12,22 @@ keywords = ["sparse", "spmv", "simd", "metal", "deterministic", "ojas"]
 categories = ["science", "algorithms", "hardware-support"]
 license = "MIT OR Apache-2.0"
 
-# Logo exploration rasters and the generator are design history in git, not
-# cargo-package payload. Mirror tessl's exclude so a future @2048 / concepts
-# tree cannot inflate the .crate the way tessl's did before the denylist.
-exclude = [
-    "assets/concepts/**",
-    "assets/build_logo.py",
-    "assets/png/*@2048.png",
-    ".devmap/**",
+# Explicit allowlist so the published .crate ships only crate sources, build
+# inputs (including src/kernels/spmv.metal), tests, examples, and legal/release
+# docs—excluding .claude/, .github/, AGENTS.md, specs/, scripts/, docs/, and
+# assets/. tests/ci_workflow_gates.rs reads .github/workflows, which is not
+# shipped, so it stays out of the crate as well.
+include = [
+    "/Cargo.toml",
+    "/build.rs",
+    "/src/**",
+    "/tests/**",
+    "!/tests/ci_workflow_gates.rs",
+    "/examples/**",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
 ]
 
 
@@ -43,6 +51,14 @@ metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]
 # so. See `src/backend/cuda.rs` for why this is a feature and not a silent CPU
 # fallback.
 cuda = []
+# Narrow, non-default benchmark selectors for Metal `RowKernel` tier sweeps and
+# completion wait-strategy A/B comparisons. Kept disabled in default and
+# `docs.rs` builds so production routing and public API remain untouched.
+bench-hooks = []
+# Enables macOS Apple Accelerate CBLAS dense baselines (`cblas_sgemv` /
+# `cblas_sgemm`) in `examples/dense_crossover.rs`. The core library crate has
+# zero Accelerate link dependencies on any target.
+accelerate = []
 
 [dependencies]
 rand = "0.8"
@@ -109,3 +125,19 @@ required-features = ["metal"]
 [[example]]
 name = "batch_crossover"
 required-features = ["metal"]
+
+[[example]]
+name = "lane_sweep"
+required-features = ["metal", "bench-hooks"]
+
+[[example]]
+name = "dense_crossover"
+required-features = ["accelerate"]
+
+[[example]]
+name = "resident_vs_upload"
+required-features = ["metal"]
+
+[[example]]
+name = "wait_strategy_ab"
+required-features = ["metal", "bench-hooks"]

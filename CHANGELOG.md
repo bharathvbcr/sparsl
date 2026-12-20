@@ -6,26 +6,93 @@ All notable changes to `sparsl` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-13
+
+Toolchain floor release. The minor version moves because `rust-version` moved
+from `1.82` to `1.100` (owner decision, 2026-11-12). Automated release
+management (`release-please`) and support for `-dev` pre-release versions on
+`main` are added for subsequent releases.
+
+### Added
+
+- **CI SemVer and floor-drift gate (`scripts/check_semver_drift.sh`, `.github/workflows/ci.yml`).**
+  Compares `HEAD` against the latest `v*` tag and fails pull requests that raise `rust-version`
+  or introduce breaking Rust public API changes (via `cargo-semver-checks`) while `Cargo.toml`
+  still carries the latest tag's version.
+
+- **Release automation (`release-please-config.json`, `.github/workflows/release-please.yml`).**
+  `release-please` maintains the release PR; the README status line carries an
+  `x-release-please-version` marker so the version triad moves together.
+
+- **Conventional Commits lint (`scripts/check_commit_lint.sh`).** Checks that pull request titles
+  and commit subjects follow Conventional Commits, and that a change to `rust-version` carries a
+  breaking-change marker (`!:` or a `BREAKING CHANGE:` footer). Not yet wired into CI.
+
+- **`-dev` pre-release versions (`scripts/check_release_ready.sh`, `.github/workflows/release.yml`).**
+  `main` may carry `X.Y.Z-dev`; release mode (`--release` or a tag ref) requires exact `x.y.z`
+  parity and the release workflow refuses to publish a `-dev` version.
+
+- **Benchmark harnesses (`examples/lane_sweep.rs`, `dense_crossover.rs`, `resident_vs_upload.rs`,
+  `wait_strategy_ab.rs`).** Paired, order-balanced A/B runs with parity preflight and a
+  max/min-spread noise flag. Two non-default features gate them: `bench-hooks` exposes hidden
+  `SparseOp::bench_metal_*` entry points (Metal `RowKernel` tier and completion wait strategy),
+  and `accelerate` builds Apple Accelerate `cblas_sgemv`/`cblas_sgemm` baselines into
+  `dense_crossover`. The README's retained 2026-09-04 timings are now labelled historical and
+  name the harness that would confirm or refute each one.
+
+- **Workflow guard test (`tests/ci_workflow_gates.rs`).** Every workflow job must run on an
+  explicit GitHub-hosted label or carry the `metal-bench` guard, which now also skips pull
+  requests from forks; `ci.yml` must declare exactly one top-level `permissions: contents: read`.
+
+- **Generated README sections (`scripts/sync_docs.py`).** The module map and examples list are
+  generated from `src/lib.rs` and `examples/*.rs`; `--check` runs in CI and also rejects the
+  removed `st-gate` / gradient-mask / recompute-map claims.
+
+- **Dependency and supply-chain configuration.** `deny.toml` (the shared cargo-deny baseline),
+  checked by a new `cargo-deny` CI job on a GitHub-hosted runner and by `scripts/ci_local.sh`;
+  `renovate.json`; and `.github/dependabot.yml` for action pins.
+
+- **Historical GitHub Release backfill (`scripts/backfill_github_releases.sh`,
+  `.github/workflows/backfill-releases.yml`).** Manual, dry-run by default; creates missing
+  Releases for `v0.1.0`..`v0.2.1` from this changelog without re-tagging.
+
 ### Changed
 
-- **`rust-version` raised from 1.82 to 1.100 (owner decision, 2026-11-12), overriding the 1.82 floor
-  policy recorded below.** The floor was a deliberate choice measured on 2026-11-01; it is now
-  superseded, not wrong for the releases that carried it. The `msrv` CI job reads the number from
-  `Cargo.toml`, so it now installs 1.100 with no workflow edit. Reviewed for code that existed only
-  to satisfy 1.82: `crate::half` still carries binary16 as raw `u16` because `f16` is unstable on
-  rustc 1.100.0 too (E0658, checked), so nothing was simplified. The `proptest = "=1.6.0"` pin was
-  set to keep Cargo 1.82 able to parse the lockfile graph; that constraint no longer applies, but
-  lifting the pin is a dependency bump and is left for a separate decision. Added `.cargo/config.toml`
-  with `registry.global-min-publish-age = "3 days"` (dependency cooldown; resolution only).
+- **Clarified the `spmv_spikes` cross-backend accuracy contract in documentation and tests.**
+  The `0.1.0` entry for bitpacked spike vectors stated without qualification that `spmv_spikes` is
+  bit-identical across backends; as noted in the `0.3.0` Metal line-parallel kernels entry, that
+  held only while all tested shapes stayed on Metal's 1-lane tier (mean row degree below 12). On
+  Metal's 8-lane and 32-lane tiers, rows are reduced with a `simd_shuffle_xor` butterfly that
+  reassociates sums relative to the CPU. The contract is bit-identity between `spmv_spikes` and
+  dense `spmv` on the **same** backend, bit-identity across CPU and Metal on the 1-lane tier, and
+  `tolerance_for_spmv` agreement across backends on multi-lane shapes. Historical changelog entries
+  are left intact.
 
-- **The `msrv` job installs the `rust-version` Cargo.toml declares instead of a version written into
-  the workflow** (`.github/workflows/ci.yml`). `rust-version = "1.82"` is correct and stays: sparsl's
-  graph is `rand`, `rand_chacha`, `rayon` and the optional `objc2` Metal stack — nothing from ojas or
-  tessl — and the floor was measured on 2026-11-01 with `cargo +1.82 check --locked --all-targets`,
-  with and without `--features metal`, both clean. What changed is that the number now lives in one
-  place. It was spelled `1.82.0` in the job and `1.82` in the job name, which is exactly how the
-  sibling tessl repository came to run a job called "MSRV 1.82" against a crate that could no longer
-  build below 1.97: a path dependency raised its real floor and nothing compared the two spellings.
+- **`rust-version` moved from `1.82` to `1.100` in `0.4.0` (owner decision, 2026-11-12).**
+  The `msrv` CI job (`.github/workflows/ci.yml`) reads `rust-version` directly from `Cargo.toml`
+  rather than hardcoding a toolchain version, so it installs `1.100` automatically. Reviewed for
+  code that existed only to satisfy `1.82`: `crate::half` still carries binary16 as raw `u16`
+  because `f16` is unstable on rustc 1.100.0 too (E0658, checked), so nothing was simplified. The
+  `proptest = "=1.6.0"` pin was originally set to keep Cargo 1.82 able to parse the lockfile
+  graph; lifting it is left for a separate dependency bump. Added `.cargo/config.toml` with
+  `registry.global-min-publish-age = "3 days"` (dependency cooldown; resolution only).
+
+- **The `msrv` job installs the `rust-version` `Cargo.toml` declares instead of
+  hard-coding a toolchain version in `.github/workflows/ci.yml`.** Historically
+  the workflow spelled `1.82.0` in the job and `1.82` in the job name (which
+  matched the 1.82 floor verified on 2026-11-01 before the 2026-11-12 bump to
+  1.100). Reading `rust-version` from `Cargo.toml` keeps the manifest and CI
+  single-sourced so they cannot silently drift apart.
+
+- **Enforced `#![deny(missing_docs)]` in `src/lib.rs`** and documented all remaining public items.
+
+- **The published crate is an allowlist (`Cargo.toml` `include`).** Only `src/`, `tests/`,
+  `examples/`, `build.rs`, the README, this changelog and the licences ship; `.github/`,
+  `docs/`, `specs/`, `scripts/` and `assets/` no longer do.
+
+- **CI and release workflows hardened.** Actions are pinned by commit SHA with
+  `persist-credentials: false`, `ci.yml` runs with `contents: read`, and the release workflow
+  splits crates.io publishing (`contents: read`) from GitHub Release creation (`contents: write`).
 
 ## [0.3.0] — 2026-09-18
 
@@ -473,6 +540,8 @@ why each piece landed.
 - Canary sentinel buffers around every Metal allocation, and a golden output
   fingerprint pinned across releases.
 
+[Unreleased]: https://github.com/bharathvbcr/sparsl/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.4.0
 [0.3.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.3.0
 [0.2.1]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.2.1
 [0.2.0]: https://github.com/bharathvbcr/sparsl/releases/tag/v0.2.0
